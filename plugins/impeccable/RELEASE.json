@@ -1,0 +1,1057 @@
+{
+  "schema": 1,
+  "format": "claude-code-plugin",
+  "pluginTree": {
+    "listingSha256": "afee4e83db45eeb711001d0b855128c9ad1518ef11b55c3f66d181e8e1bbc993",
+    "files": 71,
+    "excludedSourcePaths": [
+      "plugin/.claude-plugin/plugin.json",
+      "plugin/.grok-plugin/plugin.json"
+    ]
+  },
+  "upstream": {
+    "schema": 1,
+    "repository": "pbakaus/impeccable",
+    "version": "4.10.0",
+    "releaseId": 450634287,
+    "tag": "skill-v4.10.0",
+    "tagObject": "aeb001ff6a30707b9a2fa79f4cf6f304440b3466",
+    "commit": "b49177d32788f2dc585c42831d845dacf1ebed2c",
+    "assets": [
+      {
+        "id": 765242996,
+        "name": "universal.zip",
+        "size": 18751051,
+        "sha256": "76c056a775bef9f5ce1a80889b6f961e7d0f9a3e8ef6343789392130d0383148"
+      },
+      {
+        "id": 765242998,
+        "name": "universal.zip.sig.json",
+        "size": 349,
+        "sha256": "973b500279223eca11325c975223af73b1b1903c83d433c6fcc0bad3b69003ec"
+      }
+    ],
+    "sourceFiles": [
+      {
+        "path": ".claude-plugin/plugin.json",
+        "mode": 420,
+        "sha256": "9d297741d75bb628ac65b7cdd331d01e7956f5e2fc82d952a8891a5699c3aedc"
+      },
+      {
+        "path": "LICENSE",
+        "mode": 420,
+        "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"
+      },
+      {
+        "path": "NOTICE.md",
+        "mode": 420,
+        "sha256": "01bf53e5d24d64e19e9e1c33b24c37cef0d314323df7bf678c6ba22d4528a115"
+      },
+      {
+        "path": "scripts/lib/assets/plugin-icon.png",
+        "mode": 420,
+        "sha256": "12701efa7bfb5e2f1c3cf5f7b38b427023c1c3ca2725cb297e6f7d05e5f755d9"
+      }
+    ]
+  },
+  "procedureRevision": "654fc4e2743ef7a877d153f528287910bb7a2fcf",
+  "reservationSha256": "a338152602067c4aee984ba1776af23cd8eb454ca8d61016dc3bc063788fd8cb",
+  "allocation": {
+    "version": "4.10.0",
+    "upstream": "4.10.0",
+    "advance": false,
+    "exposureInventorySha256": "3b4b54c6e5936dc0224805d29a05fe31a7f22e0882d32cb696a3f67ee53002f2",
+    "exposedVersions": [
+      "4.9.1"
+    ]
+  },
+  "policySha256": "e5e9df2a346fae1d93ec7ad6caf6464a49a9fad7e1d3e540d7a08bd8efa2cdbb",
+  "signature": {
+    "keyId": "release-2026-09",
+    "sha256": "76c056a775bef9f5ce1a80889b6f961e7d0f9a3e8ef6343789392130d0383148",
+    "verified": true
+  },
+  "capabilities": {
+    "executables": [
+      "scripts/impeccable"
+    ],
+    "runtimeFiles": [
+      "agents/impeccable_asset_producer.toml",
+      "agents/impeccable_documenter.toml",
+      "agents/impeccable_finish_reviewer.toml",
+      "agents/impeccable_manual_edit_applier.toml",
+      "agents/impeccable_motion_reviewer.toml",
+      "agents/openai.yaml",
+      "scripts/VERSION",
+      "scripts/command-metadata.json",
+      "scripts/data/font-index-failures.json",
+      "scripts/data/font-index.json",
+      "scripts/engine-checksums.txt",
+      "scripts/impeccable",
+      "scripts/impeccable.cmd",
+      "scripts/live-browser-dom.js",
+      "scripts/live-browser-ignores.js",
+      "scripts/live-browser-session.js",
+      "scripts/live-browser.js",
+      "scripts/modern-screenshot.umd.js"
+    ],
+    "literalRuntimeOrigins": [
+      "http://localhost",
+      "http://www.w3.org",
+      "https://github.com",
+      "https://impeccable.style",
+      "https://www.githubstatus.com"
+    ],
+    "runtimeBaselineSha256": "5edccc1d0536f6be8034b09dd86e9c4b01d045ca12b66edce348287dbc98fb3a",
+    "engine": {
+      "version": "0.1.27",
+      "checksumManifestSha256": "1c5f99b7551d026f9aeccc4e34bf082ce0da663a6e0c790912b6bb3d8f3c9d19",
+      "checksums": {
+        "impeccable-darwin-arm64": "e33578341212fe6ebeed273850b3af0a7f54bbdc5e9fdf03e760aae23482975b",
+        "impeccable-darwin-x64": "3ecf11185ad7ea05cfc693ef969eb75ee7aef63f45472bf884e9b9f896a8d052",
+        "impeccable-linux-arm64": "6ceb6188c80adb4b4fcc0721e677e2124d795b8e243599ad0d7bea33369b2c9c",
+        "impeccable-linux-x64": "41d66e945bcdfc560005b61ad0b6b2312b124890039262f2e63322ef2709ccfd",
+        "impeccable-windows-x64.exe": "ba9627d4552bca5666020624d8e994aea8b8b44c46b995e18b5babad0f431fc8"
+      }
+    }
+  },
+  "transformations": [
+    "Reproduce the pinned upstream plugin skill, agents, and hooks exactly, taking each file from the signed Claude provider copy where it hashes to the pin and from the source commit otherwise.",
+    "Require the skill runtime, executable, and required inventories to equal the enrolled ones apart from the Codex-only agents folder, byte for byte against the Codex runtime.",
+    "Keep upstream plugin hooks, rooted at CLAUDE_PLUGIN_ROOT, without changing any handler field.",
+    "Copy source-bound license and notices; generate the Claude manifest with upstream authorship and metadata, the fork repository, and the allocated repack version."
+  ],
+  "inputMapping": [
+    {
+      "origin": "source-commit",
+      "source": "LICENSE",
+      "destination": "LICENSE",
+      "mode": 420,
+      "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"
+    },
+    {
+      "origin": "source-commit",
+      "source": "NOTICE.md",
+      "destination": "NOTICE.md",
+      "mode": 420,
+      "sha256": "01bf53e5d24d64e19e9e1c33b24c37cef0d314323df7bf678c6ba22d4528a115"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/agents/impeccable-asset-producer.md",
+      "destination": "agents/impeccable-asset-producer.md",
+      "mode": 420,
+      "sha256": "149f8b127e52c402d11f2ff16b260ac3db7e958feaf3206019180236e7bad57e"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/agents/impeccable-documenter.md",
+      "destination": "agents/impeccable-documenter.md",
+      "mode": 420,
+      "sha256": "7ee1d7ca89bff39beca45de80ec388dbaebe904a836f7f2c62de70d4ca707009"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/agents/impeccable-finish-reviewer.md",
+      "destination": "agents/impeccable-finish-reviewer.md",
+      "mode": 420,
+      "sha256": "2ac34bc0806f167f7b0103a93b21b322e3e20ac7c0764a1473628d2cac61c426"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/agents/impeccable-manual-edit-applier.md",
+      "destination": "agents/impeccable-manual-edit-applier.md",
+      "mode": 420,
+      "sha256": "6e606d157f08dac40f2cebec5cda01ea8fd28809cf2985d3db66875610f5e398"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/agents/impeccable-motion-reviewer.md",
+      "destination": "agents/impeccable-motion-reviewer.md",
+      "mode": 420,
+      "sha256": "4f64705713e7fcde30f18ada24eece89a424df25e3f7d29b2231a31bb958d50c"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/hooks/hooks.json",
+      "destination": "hooks/hooks.json",
+      "mode": 420,
+      "sha256": "8f0f055609382dbd74fdfeaabc0d871e54287325bdfcd24bb9a6433bb98f33e3"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/SKILL.md",
+      "destination": "skills/impeccable/SKILL.md",
+      "mode": 420,
+      "sha256": "100b6f87922805c3b5d5c33c26dc520a1846ec6414237a4a5b6ac1706efcd100"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/adapt.md",
+      "destination": "skills/impeccable/reference/adapt.md",
+      "mode": 420,
+      "sha256": "ea9dfb9576f5f6566d488e3f2b9b3770e974e2b4b05d6e69724898f1e16845dd"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/adapt.native.md",
+      "destination": "skills/impeccable/reference/adapt.native.md",
+      "mode": 420,
+      "sha256": "acbeecbcbf6558d438ed4aec6b85027d72587bf181b8ae12d4dfbe8dce62e9a5"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/android.md",
+      "destination": "skills/impeccable/reference/android.md",
+      "mode": 420,
+      "sha256": "43780abcf10ac12a569d98001ae38af2b337727a0f7ce66268246ac1d54b5d34"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/animate.md",
+      "destination": "skills/impeccable/reference/animate.md",
+      "mode": 420,
+      "sha256": "30360260d03394b748f05a5bd07e125256f26a5460cbe02ec3b26f915f81c45b"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/audit.md",
+      "destination": "skills/impeccable/reference/audit.md",
+      "mode": 420,
+      "sha256": "ce182c5bd3d2c696779be80041c8cb9d7d1475b07a573500f35b11caaddc5ac9"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/audit.native.md",
+      "destination": "skills/impeccable/reference/audit.native.md",
+      "mode": 420,
+      "sha256": "7842497273eb3cebc97d94612d63444f5bdc5bdc4d7d7778c71c4ca95e2bd7a4"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/bolder.md",
+      "destination": "skills/impeccable/reference/bolder.md",
+      "mode": 420,
+      "sha256": "bd217b7bc011c2346ce94902071ecd940aa017e8f563539e31c1ad38ce256401"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/clarify.md",
+      "destination": "skills/impeccable/reference/clarify.md",
+      "mode": 420,
+      "sha256": "6c382f8283756e8a693d832b750f7e4cbff1ca5bdcc3825b2b4ef4da9f21876a"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/colorize.md",
+      "destination": "skills/impeccable/reference/colorize.md",
+      "mode": 420,
+      "sha256": "d1fbd55074abb2251bdaa03749d34acc42c38e46e47549f18f5848df57d43c42"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/component-review.md",
+      "destination": "skills/impeccable/reference/component-review.md",
+      "mode": 420,
+      "sha256": "7780461422046ea2d7ae8b62558cbcb2a32a3c8160af8f1cb16f3c434abc00bc"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/craft-floor.md",
+      "destination": "skills/impeccable/reference/craft-floor.md",
+      "mode": 420,
+      "sha256": "782736b2fabab3510fa429707a8ac16fed4c240137899883c12f0cf869aa8436"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/craft.md",
+      "destination": "skills/impeccable/reference/craft.md",
+      "mode": 420,
+      "sha256": "9205e222bc6565b37fb504ceec93233c2d2a456802b69d16e6b1c44723907c4c"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/critique-rubric.md",
+      "destination": "skills/impeccable/reference/critique-rubric.md",
+      "mode": 420,
+      "sha256": "ba070404e3f61c62b40c25a5d096b803825408de12a0fbb559b1587c89692866"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/critique.md",
+      "destination": "skills/impeccable/reference/critique.md",
+      "mode": 420,
+      "sha256": "bb05789ea0f0a5c83188761d87e660928c8c49e9ffa032e6bd23a16fa673265f"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/degraded/asset-producer.md",
+      "destination": "skills/impeccable/reference/degraded/asset-producer.md",
+      "mode": 420,
+      "sha256": "d9e6cf59768bd442c43cd5e06823928ba8b9cc72b1fd19c86ccd80765549d119"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/degraded/documenter.md",
+      "destination": "skills/impeccable/reference/degraded/documenter.md",
+      "mode": 420,
+      "sha256": "5a175082e1357b20cbf25c965e18b520700aa441d9fdb76757cc43fc590b9305"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/degraded/finish-reviewer.md",
+      "destination": "skills/impeccable/reference/degraded/finish-reviewer.md",
+      "mode": 420,
+      "sha256": "905e318d3664baae7ac01afa8d52446e8e9aff92ed549a582cd71f6569411ae9"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/degraded/manual-edit-applier.md",
+      "destination": "skills/impeccable/reference/degraded/manual-edit-applier.md",
+      "mode": 420,
+      "sha256": "357b19acc7ef688c337a4f020633a49db23c84620b13636f9ff20d3ab934df1a"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/degraded/motion-reviewer.md",
+      "destination": "skills/impeccable/reference/degraded/motion-reviewer.md",
+      "mode": 420,
+      "sha256": "363003cd992724abdec08c30d54e79e33829d1938b5f875a7770be98d15e043f"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/delight.md",
+      "destination": "skills/impeccable/reference/delight.md",
+      "mode": 420,
+      "sha256": "56500b1f9d2fcec8324d7f448d813048b5831a46d3feeb1055bd3eb17ec3660f"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/distill.md",
+      "destination": "skills/impeccable/reference/distill.md",
+      "mode": 420,
+      "sha256": "a5702d46b5a17a38c555044439c2e76585848ee8c5a74b8470fa5de06aaa03f8"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/doctor.md",
+      "destination": "skills/impeccable/reference/doctor.md",
+      "mode": 420,
+      "sha256": "8c49bb2e8cf34f652f03112288baa22641cfe5c555b4aa4b30ab546b245f0d5f"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/document.md",
+      "destination": "skills/impeccable/reference/document.md",
+      "mode": 420,
+      "sha256": "6a729b362d2a63ba7a17d14a122fa35963d0cf5923121204cc59708edd004a7b"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/extract.md",
+      "destination": "skills/impeccable/reference/extract.md",
+      "mode": 420,
+      "sha256": "29044a3df6598786b2f9023af89aa6683b9745b7cd9a0c89386da2d0e50e0166"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/foundations.md",
+      "destination": "skills/impeccable/reference/foundations.md",
+      "mode": 420,
+      "sha256": "9687374e0fdbf3dfb4ef6d0480df7ed615c14ef634fa1a4858ef4640d28a5965"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/generate.md",
+      "destination": "skills/impeccable/reference/generate.md",
+      "mode": 420,
+      "sha256": "5fc5387b24e74b4b530c97c486b068ce171cda07c8cccd0354d868d75bbb328e"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/harden.md",
+      "destination": "skills/impeccable/reference/harden.md",
+      "mode": 420,
+      "sha256": "98244db22d907a134cac0c94ffb829ba480ba61cfac67ae155ac2f46444da7c9"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/hooks.md",
+      "destination": "skills/impeccable/reference/hooks.md",
+      "mode": 420,
+      "sha256": "9d55eb96ea0a8363f4d4895b48e0f26fa06c1aee7ee18196bfe3343e8ba375da"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/init.md",
+      "destination": "skills/impeccable/reference/init.md",
+      "mode": 420,
+      "sha256": "e8c839a296c6accdea4da5bb7d8deae0479d029df3cc189b2aa2ee11b5389dfa"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/ios.md",
+      "destination": "skills/impeccable/reference/ios.md",
+      "mode": 420,
+      "sha256": "40c87038b5f75147a5952a96237acf312a327bf70c1bcd8e0a5f064625ae9668"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/layout.md",
+      "destination": "skills/impeccable/reference/layout.md",
+      "mode": 420,
+      "sha256": "1d6d2658482b7e2df0c4d27b1b29c5195f0803b402278b96590598f4d3e57aa7"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/live-setup.md",
+      "destination": "skills/impeccable/reference/live-setup.md",
+      "mode": 420,
+      "sha256": "a73fd015432b5a5c94744f11a77f793f0b6f14ab18a4ce6dfaf4d7aa04a692b6"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/live.md",
+      "destination": "skills/impeccable/reference/live.md",
+      "mode": 420,
+      "sha256": "eea9956b40b6cffe4845b5072c88427c79acc366d4c7f492172ad9be5f224581"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/mode-operate.md",
+      "destination": "skills/impeccable/reference/mode-operate.md",
+      "mode": 420,
+      "sha256": "7a52dd7a94ee75f6ae89542c86a1b6e1d306812b16e0d9dbf12d4acad44d148b"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/mode-persuade.md",
+      "destination": "skills/impeccable/reference/mode-persuade.md",
+      "mode": 420,
+      "sha256": "21e78c8a77badb3f83290cd4577ed3b24bd4dd3b57136d7da75733d4f3ee9ac0"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/mode-read.md",
+      "destination": "skills/impeccable/reference/mode-read.md",
+      "mode": 420,
+      "sha256": "a569989e6a3d6453b4c45e9474e162a15cc54e11732ac6baa7990a6e7cccc0b5"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/new-work-comp.md",
+      "destination": "skills/impeccable/reference/new-work-comp.md",
+      "mode": 420,
+      "sha256": "e9e1aca8765fa0e2a9895ab5ec325a8c045821de88aad8e885a0f82d9feb71f3"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/new-work-world.md",
+      "destination": "skills/impeccable/reference/new-work-world.md",
+      "mode": 420,
+      "sha256": "bc895e4e136f002f1de4658daf47e58216c0b585409099a3c521dfa8dbb3fc28"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/new-work.md",
+      "destination": "skills/impeccable/reference/new-work.md",
+      "mode": 420,
+      "sha256": "24929c8ec1c1ab5afd3aaf6401db0b1547e580bbf51b7c9c95d4ff80d348764e"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/onboard.md",
+      "destination": "skills/impeccable/reference/onboard.md",
+      "mode": 420,
+      "sha256": "9fa9e5cd55b00cc17ddf0d8053b8f238ad833d0d4527933257d9f1622833c8de"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/operate.md",
+      "destination": "skills/impeccable/reference/operate.md",
+      "mode": 420,
+      "sha256": "a9d2203acd45ca33a13d5c68b02b23ed512425ac15f0e8438318ed124b43729d"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/optimize.md",
+      "destination": "skills/impeccable/reference/optimize.md",
+      "mode": 420,
+      "sha256": "7ecc07226fa99b198eba37ea57f3c3e2465a80cc65093f0098dc888f7ee27273"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/overdrive.md",
+      "destination": "skills/impeccable/reference/overdrive.md",
+      "mode": 420,
+      "sha256": "3dcde0d10ba7098b8fc10557663ec10af3505d72cb78282e9a9168ade0ef1009"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/polish.md",
+      "destination": "skills/impeccable/reference/polish.md",
+      "mode": 420,
+      "sha256": "9f72c0e802821cacbd034398b7456d27ecd8230e3049d48f71b6773ece166ec8"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/quieter.md",
+      "destination": "skills/impeccable/reference/quieter.md",
+      "mode": 420,
+      "sha256": "51592b206ae91048701d221391a1ecd9011c6a103ecf8f2c29d7c0896198ecf5"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/region-map.md",
+      "destination": "skills/impeccable/reference/region-map.md",
+      "mode": 420,
+      "sha256": "5c0d1dca9ab72c3ae4a0ea728d6acecf8af980a5b7defa1c7a3924992b62f69a"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/routing.md",
+      "destination": "skills/impeccable/reference/routing.md",
+      "mode": 420,
+      "sha256": "dd6c5877467a30cb328789297bb5250b21c1c673d25c570a990043aa07ed01ac"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/reference/shape.md",
+      "destination": "skills/impeccable/reference/shape.md",
+      "mode": 420,
+      "sha256": "a55f016c046cb6a27c55bd7f346375aeb506a755c4fbca19a5f92dbd42309c23"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/typeset.md",
+      "destination": "skills/impeccable/reference/typeset.md",
+      "mode": 420,
+      "sha256": "9f1ba0efbe234b905f11b30bcd71249b007dd26c4669ce5f1accf91df7d3646b"
+    },
+    {
+      "origin": "source-commit",
+      "source": "plugin/skills/impeccable/reference/visualize.md",
+      "destination": "skills/impeccable/reference/visualize.md",
+      "mode": 420,
+      "sha256": "6e888810837b7f456f5409797c9e67162d5ab3f594f5c8392f47e99973d19cf5"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/VERSION",
+      "destination": "skills/impeccable/scripts/VERSION",
+      "mode": 420,
+      "sha256": "246a6387221ae9ed8e7b362df6959a816c0a2a1e8f98481beec0cecfe3976486"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/command-metadata.json",
+      "destination": "skills/impeccable/scripts/command-metadata.json",
+      "mode": 420,
+      "sha256": "c6dcbeed7f13152205ca022c8f24d08683770835083f0a7325261c1c2d5f215c"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/data/font-index-failures.json",
+      "destination": "skills/impeccable/scripts/data/font-index-failures.json",
+      "mode": 420,
+      "sha256": "835f19a0a3812f3652dd6979a2ce5597f654fd01f26e1b420b92d5f42b997ce4"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/data/font-index.json",
+      "destination": "skills/impeccable/scripts/data/font-index.json",
+      "mode": 420,
+      "sha256": "47edbdfaf27073c47033d1ac7dfee881be49e2dcbda7671d1157300481dde6da"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/engine-checksums.txt",
+      "destination": "skills/impeccable/scripts/engine-checksums.txt",
+      "mode": 420,
+      "sha256": "1c5f99b7551d026f9aeccc4e34bf082ce0da663a6e0c790912b6bb3d8f3c9d19"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/impeccable",
+      "destination": "skills/impeccable/scripts/impeccable",
+      "mode": 493,
+      "sha256": "9a82c1d8a5fc34b0edb3040cf25098c7c5a662e703118e99f96bacd543ed6d68"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/impeccable.cmd",
+      "destination": "skills/impeccable/scripts/impeccable.cmd",
+      "mode": 420,
+      "sha256": "34ce99f691c2380e27108915fe921e3c716bbe532d7a7cfce3b7f0d5c68dccdd"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/live-browser-dom.js",
+      "destination": "skills/impeccable/scripts/live-browser-dom.js",
+      "mode": 420,
+      "sha256": "4b379aff87ce0f485008a2b6a0dc711d00a869f5cf0ec2459279d6364fbf0c9e"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/live-browser-ignores.js",
+      "destination": "skills/impeccable/scripts/live-browser-ignores.js",
+      "mode": 420,
+      "sha256": "ba8905ab865fde5162e34fc17eb80eba26cc990b319b14a6eed6ca89fd491897"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/live-browser-session.js",
+      "destination": "skills/impeccable/scripts/live-browser-session.js",
+      "mode": 420,
+      "sha256": "e042339a54d4521fc47555b602013ed5b51410ec9d7d8878d99a526f5f237f68"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/live-browser.js",
+      "destination": "skills/impeccable/scripts/live-browser.js",
+      "mode": 420,
+      "sha256": "994b06b63602c99d87206cfd9184a6f40bc7fc7881e92fc652c9eee0c055a36d"
+    },
+    {
+      "origin": "signed-archive",
+      "source": ".claude/skills/impeccable/scripts/modern-screenshot.umd.js",
+      "destination": "skills/impeccable/scripts/modern-screenshot.umd.js",
+      "mode": 420,
+      "sha256": "bb36665889124a0b6e15f16045265737449c3bdcf2712cdb08af3cfa01563e2b"
+    }
+  ],
+  "inventory": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "mode": 420,
+      "size": 445,
+      "sha256": "9b3af7ddaecc7cbab03db4097b8a66b451f2599b88b119aa735dd0d63ca01a24"
+    },
+    {
+      "path": "LICENSE",
+      "mode": 420,
+      "size": 10766,
+      "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"
+    },
+    {
+      "path": "NOTICE.md",
+      "mode": 420,
+      "size": 1731,
+      "sha256": "01bf53e5d24d64e19e9e1c33b24c37cef0d314323df7bf678c6ba22d4528a115"
+    },
+    {
+      "path": "agents/impeccable-asset-producer.md",
+      "mode": 420,
+      "size": 8263,
+      "sha256": "149f8b127e52c402d11f2ff16b260ac3db7e958feaf3206019180236e7bad57e"
+    },
+    {
+      "path": "agents/impeccable-documenter.md",
+      "mode": 420,
+      "size": 3567,
+      "sha256": "7ee1d7ca89bff39beca45de80ec388dbaebe904a836f7f2c62de70d4ca707009"
+    },
+    {
+      "path": "agents/impeccable-finish-reviewer.md",
+      "mode": 420,
+      "size": 16548,
+      "sha256": "2ac34bc0806f167f7b0103a93b21b322e3e20ac7c0764a1473628d2cac61c426"
+    },
+    {
+      "path": "agents/impeccable-manual-edit-applier.md",
+      "mode": 420,
+      "size": 7380,
+      "sha256": "6e606d157f08dac40f2cebec5cda01ea8fd28809cf2985d3db66875610f5e398"
+    },
+    {
+      "path": "agents/impeccable-motion-reviewer.md",
+      "mode": 420,
+      "size": 6418,
+      "sha256": "4f64705713e7fcde30f18ada24eece89a424df25e3f7d29b2231a31bb958d50c"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": 420,
+      "size": 2569,
+      "sha256": "8f0f055609382dbd74fdfeaabc0d871e54287325bdfcd24bb9a6433bb98f33e3"
+    },
+    {
+      "path": "skills/impeccable/SKILL.md",
+      "mode": 420,
+      "size": 12704,
+      "sha256": "100b6f87922805c3b5d5c33c26dc520a1846ec6414237a4a5b6ac1706efcd100"
+    },
+    {
+      "path": "skills/impeccable/reference/adapt.md",
+      "mode": 420,
+      "size": 11375,
+      "sha256": "ea9dfb9576f5f6566d488e3f2b9b3770e974e2b4b05d6e69724898f1e16845dd"
+    },
+    {
+      "path": "skills/impeccable/reference/adapt.native.md",
+      "mode": 420,
+      "size": 3910,
+      "sha256": "acbeecbcbf6558d438ed4aec6b85027d72587bf181b8ae12d4dfbe8dce62e9a5"
+    },
+    {
+      "path": "skills/impeccable/reference/android.md",
+      "mode": 420,
+      "size": 4203,
+      "sha256": "43780abcf10ac12a569d98001ae38af2b337727a0f7ce66268246ac1d54b5d34"
+    },
+    {
+      "path": "skills/impeccable/reference/animate.md",
+      "mode": 420,
+      "size": 8739,
+      "sha256": "30360260d03394b748f05a5bd07e125256f26a5460cbe02ec3b26f915f81c45b"
+    },
+    {
+      "path": "skills/impeccable/reference/audit.md",
+      "mode": 420,
+      "size": 12165,
+      "sha256": "ce182c5bd3d2c696779be80041c8cb9d7d1475b07a573500f35b11caaddc5ac9"
+    },
+    {
+      "path": "skills/impeccable/reference/audit.native.md",
+      "mode": 420,
+      "size": 9091,
+      "sha256": "7842497273eb3cebc97d94612d63444f5bdc5bdc4d7d7778c71c4ca95e2bd7a4"
+    },
+    {
+      "path": "skills/impeccable/reference/bolder.md",
+      "mode": 420,
+      "size": 3497,
+      "sha256": "bd217b7bc011c2346ce94902071ecd940aa017e8f563539e31c1ad38ce256401"
+    },
+    {
+      "path": "skills/impeccable/reference/clarify.md",
+      "mode": 420,
+      "size": 4590,
+      "sha256": "6c382f8283756e8a693d832b750f7e4cbff1ca5bdcc3825b2b4ef4da9f21876a"
+    },
+    {
+      "path": "skills/impeccable/reference/colorize.md",
+      "mode": 420,
+      "size": 4537,
+      "sha256": "d1fbd55074abb2251bdaa03749d34acc42c38e46e47549f18f5848df57d43c42"
+    },
+    {
+      "path": "skills/impeccable/reference/component-review.md",
+      "mode": 420,
+      "size": 7954,
+      "sha256": "7780461422046ea2d7ae8b62558cbcb2a32a3c8160af8f1cb16f3c434abc00bc"
+    },
+    {
+      "path": "skills/impeccable/reference/craft-floor.md",
+      "mode": 420,
+      "size": 4735,
+      "sha256": "782736b2fabab3510fa429707a8ac16fed4c240137899883c12f0cf869aa8436"
+    },
+    {
+      "path": "skills/impeccable/reference/craft.md",
+      "mode": 420,
+      "size": 555,
+      "sha256": "9205e222bc6565b37fb504ceec93233c2d2a456802b69d16e6b1c44723907c4c"
+    },
+    {
+      "path": "skills/impeccable/reference/critique-rubric.md",
+      "mode": 420,
+      "size": 19937,
+      "sha256": "ba070404e3f61c62b40c25a5d096b803825408de12a0fbb559b1587c89692866"
+    },
+    {
+      "path": "skills/impeccable/reference/critique.md",
+      "mode": 420,
+      "size": 27797,
+      "sha256": "bb05789ea0f0a5c83188761d87e660928c8c49e9ffa032e6bd23a16fa673265f"
+    },
+    {
+      "path": "skills/impeccable/reference/degraded/asset-producer.md",
+      "mode": 420,
+      "size": 8450,
+      "sha256": "d9e6cf59768bd442c43cd5e06823928ba8b9cc72b1fd19c86ccd80765549d119"
+    },
+    {
+      "path": "skills/impeccable/reference/degraded/documenter.md",
+      "mode": 420,
+      "size": 3834,
+      "sha256": "5a175082e1357b20cbf25c965e18b520700aa441d9fdb76757cc43fc590b9305"
+    },
+    {
+      "path": "skills/impeccable/reference/degraded/finish-reviewer.md",
+      "mode": 420,
+      "size": 16751,
+      "sha256": "905e318d3664baae7ac01afa8d52446e8e9aff92ed549a582cd71f6569411ae9"
+    },
+    {
+      "path": "skills/impeccable/reference/degraded/manual-edit-applier.md",
+      "mode": 420,
+      "size": 7685,
+      "sha256": "357b19acc7ef688c337a4f020633a49db23c84620b13636f9ff20d3ab934df1a"
+    },
+    {
+      "path": "skills/impeccable/reference/degraded/motion-reviewer.md",
+      "mode": 420,
+      "size": 6666,
+      "sha256": "363003cd992724abdec08c30d54e79e33829d1938b5f875a7770be98d15e043f"
+    },
+    {
+      "path": "skills/impeccable/reference/delight.md",
+      "mode": 420,
+      "size": 3716,
+      "sha256": "56500b1f9d2fcec8324d7f448d813048b5831a46d3feeb1055bd3eb17ec3660f"
+    },
+    {
+      "path": "skills/impeccable/reference/distill.md",
+      "mode": 420,
+      "size": 5626,
+      "sha256": "a5702d46b5a17a38c555044439c2e76585848ee8c5a74b8470fa5de06aaa03f8"
+    },
+    {
+      "path": "skills/impeccable/reference/doctor.md",
+      "mode": 420,
+      "size": 6013,
+      "sha256": "8c49bb2e8cf34f652f03112288baa22641cfe5c555b4aa4b30ab546b245f0d5f"
+    },
+    {
+      "path": "skills/impeccable/reference/document.md",
+      "mode": 420,
+      "size": 28328,
+      "sha256": "6a729b362d2a63ba7a17d14a122fa35963d0cf5923121204cc59708edd004a7b"
+    },
+    {
+      "path": "skills/impeccable/reference/extract.md",
+      "mode": 420,
+      "size": 3337,
+      "sha256": "29044a3df6598786b2f9023af89aa6683b9745b7cd9a0c89386da2d0e50e0166"
+    },
+    {
+      "path": "skills/impeccable/reference/foundations.md",
+      "mode": 420,
+      "size": 7570,
+      "sha256": "9687374e0fdbf3dfb4ef6d0480df7ed615c14ef634fa1a4858ef4640d28a5965"
+    },
+    {
+      "path": "skills/impeccable/reference/generate.md",
+      "mode": 420,
+      "size": 13110,
+      "sha256": "5fc5387b24e74b4b530c97c486b068ce171cda07c8cccd0354d868d75bbb328e"
+    },
+    {
+      "path": "skills/impeccable/reference/harden.md",
+      "mode": 420,
+      "size": 10748,
+      "sha256": "98244db22d907a134cac0c94ffb829ba480ba61cfac67ae155ac2f46444da7c9"
+    },
+    {
+      "path": "skills/impeccable/reference/hooks.md",
+      "mode": 420,
+      "size": 17680,
+      "sha256": "9d55eb96ea0a8363f4d4895b48e0f26fa06c1aee7ee18196bfe3343e8ba375da"
+    },
+    {
+      "path": "skills/impeccable/reference/init.md",
+      "mode": 420,
+      "size": 12689,
+      "sha256": "e8c839a296c6accdea4da5bb7d8deae0479d029df3cc189b2aa2ee11b5389dfa"
+    },
+    {
+      "path": "skills/impeccable/reference/ios.md",
+      "mode": 420,
+      "size": 3812,
+      "sha256": "40c87038b5f75147a5952a96237acf312a327bf70c1bcd8e0a5f064625ae9668"
+    },
+    {
+      "path": "skills/impeccable/reference/layout.md",
+      "mode": 420,
+      "size": 5154,
+      "sha256": "1d6d2658482b7e2df0c4d27b1b29c5195f0803b402278b96590598f4d3e57aa7"
+    },
+    {
+      "path": "skills/impeccable/reference/live-setup.md",
+      "mode": 420,
+      "size": 8440,
+      "sha256": "a73fd015432b5a5c94744f11a77f793f0b6f14ab18a4ce6dfaf4d7aa04a692b6"
+    },
+    {
+      "path": "skills/impeccable/reference/live.md",
+      "mode": 420,
+      "size": 41802,
+      "sha256": "eea9956b40b6cffe4845b5072c88427c79acc366d4c7f492172ad9be5f224581"
+    },
+    {
+      "path": "skills/impeccable/reference/mode-operate.md",
+      "mode": 420,
+      "size": 4716,
+      "sha256": "7a52dd7a94ee75f6ae89542c86a1b6e1d306812b16e0d9dbf12d4acad44d148b"
+    },
+    {
+      "path": "skills/impeccable/reference/mode-persuade.md",
+      "mode": 420,
+      "size": 3638,
+      "sha256": "21e78c8a77badb3f83290cd4577ed3b24bd4dd3b57136d7da75733d4f3ee9ac0"
+    },
+    {
+      "path": "skills/impeccable/reference/mode-read.md",
+      "mode": 420,
+      "size": 4396,
+      "sha256": "a569989e6a3d6453b4c45e9474e162a15cc54e11732ac6baa7990a6e7cccc0b5"
+    },
+    {
+      "path": "skills/impeccable/reference/new-work-comp.md",
+      "mode": 420,
+      "size": 14505,
+      "sha256": "e9e1aca8765fa0e2a9895ab5ec325a8c045821de88aad8e885a0f82d9feb71f3"
+    },
+    {
+      "path": "skills/impeccable/reference/new-work-world.md",
+      "mode": 420,
+      "size": 19857,
+      "sha256": "bc895e4e136f002f1de4658daf47e58216c0b585409099a3c521dfa8dbb3fc28"
+    },
+    {
+      "path": "skills/impeccable/reference/new-work.md",
+      "mode": 420,
+      "size": 35173,
+      "sha256": "24929c8ec1c1ab5afd3aaf6401db0b1547e580bbf51b7c9c95d4ff80d348764e"
+    },
+    {
+      "path": "skills/impeccable/reference/onboard.md",
+      "mode": 420,
+      "size": 7966,
+      "sha256": "9fa9e5cd55b00cc17ddf0d8053b8f238ad833d0d4527933257d9f1622833c8de"
+    },
+    {
+      "path": "skills/impeccable/reference/operate.md",
+      "mode": 420,
+      "size": 4145,
+      "sha256": "a9d2203acd45ca33a13d5c68b02b23ed512425ac15f0e8438318ed124b43729d"
+    },
+    {
+      "path": "skills/impeccable/reference/optimize.md",
+      "mode": 420,
+      "size": 7577,
+      "sha256": "7ecc07226fa99b198eba37ea57f3c3e2465a80cc65093f0098dc888f7ee27273"
+    },
+    {
+      "path": "skills/impeccable/reference/overdrive.md",
+      "mode": 420,
+      "size": 9192,
+      "sha256": "3dcde0d10ba7098b8fc10557663ec10af3505d72cb78282e9a9168ade0ef1009"
+    },
+    {
+      "path": "skills/impeccable/reference/polish.md",
+      "mode": 420,
+      "size": 6707,
+      "sha256": "9f72c0e802821cacbd034398b7456d27ecd8230e3049d48f71b6773ece166ec8"
+    },
+    {
+      "path": "skills/impeccable/reference/quieter.md",
+      "mode": 420,
+      "size": 4996,
+      "sha256": "51592b206ae91048701d221391a1ecd9011c6a103ecf8f2c29d7c0896198ecf5"
+    },
+    {
+      "path": "skills/impeccable/reference/region-map.md",
+      "mode": 420,
+      "size": 3340,
+      "sha256": "5c0d1dca9ab72c3ae4a0ea728d6acecf8af980a5b7defa1c7a3924992b62f69a"
+    },
+    {
+      "path": "skills/impeccable/reference/routing.md",
+      "mode": 420,
+      "size": 3322,
+      "sha256": "dd6c5877467a30cb328789297bb5250b21c1c673d25c570a990043aa07ed01ac"
+    },
+    {
+      "path": "skills/impeccable/reference/shape.md",
+      "mode": 420,
+      "size": 3547,
+      "sha256": "a55f016c046cb6a27c55bd7f346375aeb506a755c4fbca19a5f92dbd42309c23"
+    },
+    {
+      "path": "skills/impeccable/reference/typeset.md",
+      "mode": 420,
+      "size": 7028,
+      "sha256": "9f1ba0efbe234b905f11b30bcd71249b007dd26c4669ce5f1accf91df7d3646b"
+    },
+    {
+      "path": "skills/impeccable/reference/visualize.md",
+      "mode": 420,
+      "size": 14046,
+      "sha256": "6e888810837b7f456f5409797c9e67162d5ab3f594f5c8392f47e99973d19cf5"
+    },
+    {
+      "path": "skills/impeccable/scripts/VERSION",
+      "mode": 420,
+      "size": 7,
+      "sha256": "246a6387221ae9ed8e7b362df6959a816c0a2a1e8f98481beec0cecfe3976486"
+    },
+    {
+      "path": "skills/impeccable/scripts/command-metadata.json",
+      "mode": 420,
+      "size": 8318,
+      "sha256": "c6dcbeed7f13152205ca022c8f24d08683770835083f0a7325261c1c2d5f215c"
+    },
+    {
+      "path": "skills/impeccable/scripts/data/font-index-failures.json",
+      "mode": 420,
+      "size": 2437,
+      "sha256": "835f19a0a3812f3652dd6979a2ce5597f654fd01f26e1b420b92d5f42b997ce4"
+    },
+    {
+      "path": "skills/impeccable/scripts/data/font-index.json",
+      "mode": 420,
+      "size": 1100013,
+      "sha256": "47edbdfaf27073c47033d1ac7dfee881be49e2dcbda7671d1157300481dde6da"
+    },
+    {
+      "path": "skills/impeccable/scripts/engine-checksums.txt",
+      "mode": 420,
+      "size": 787,
+      "sha256": "1c5f99b7551d026f9aeccc4e34bf082ce0da663a6e0c790912b6bb3d8f3c9d19"
+    },
+    {
+      "path": "skills/impeccable/scripts/impeccable",
+      "mode": 493,
+      "size": 13724,
+      "sha256": "9a82c1d8a5fc34b0edb3040cf25098c7c5a662e703118e99f96bacd543ed6d68"
+    },
+    {
+      "path": "skills/impeccable/scripts/impeccable.cmd",
+      "mode": 420,
+      "size": 15459,
+      "sha256": "34ce99f691c2380e27108915fe921e3c716bbe532d7a7cfce3b7f0d5c68dccdd"
+    },
+    {
+      "path": "skills/impeccable/scripts/live-browser-dom.js",
+      "mode": 420,
+      "size": 12283,
+      "sha256": "4b379aff87ce0f485008a2b6a0dc711d00a869f5cf0ec2459279d6364fbf0c9e"
+    },
+    {
+      "path": "skills/impeccable/scripts/live-browser-ignores.js",
+      "mode": 420,
+      "size": 10423,
+      "sha256": "ba8905ab865fde5162e34fc17eb80eba26cc990b319b14a6eed6ca89fd491897"
+    },
+    {
+      "path": "skills/impeccable/scripts/live-browser-session.js",
+      "mode": 420,
+      "size": 5838,
+      "sha256": "e042339a54d4521fc47555b602013ed5b51410ec9d7d8878d99a526f5f237f68"
+    },
+    {
+      "path": "skills/impeccable/scripts/live-browser.js",
+      "mode": 420,
+      "size": 566559,
+      "sha256": "994b06b63602c99d87206cfd9184a6f40bc7fc7881e92fc652c9eee0c055a36d"
+    },
+    {
+      "path": "skills/impeccable/scripts/modern-screenshot.umd.js",
+      "mode": 420,
+      "size": 29290,
+      "sha256": "bb36665889124a0b6e15f16045265737449c3bdcf2712cdb08af3cfa01563e2b"
+    }
+  ]
+}

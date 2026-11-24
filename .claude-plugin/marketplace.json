@@ -1,0 +1,14 @@
+{
+  "name": "nisavid-impeccable",
+  "owner": {
+    "name": "nisavid"
+  },
+  "plugins": [
+    {
+      "name": "impeccable",
+      "source": "./plugins/impeccable",
+      "description": "Design fluency for frontend development. 1 skill with 24 commands (/impeccable polish, /impeccable audit, /impeccable critique, etc.) and curated anti-pattern detection.",
+      "version": "4.10.0"
+    }
+  ]
+}
