@@ -310,3 +310,18 @@ test('separate tag operation creates once and only accepts settled matching reco
   assert.equal((await createReleaseTag(f.adapter, request)).outcome, 'tag-verified');
   assert.equal(f.calls.filter(x => x === 'create-tag').length, 1);
 });
+
+test('a false marketplace preflight stops before any marketplace write', async () => {
+  const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
+  const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0, preflights = 0;
+  Object.assign(f.adapter, {
+    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
+    async verifyMarketplaceCandidate() { preflights++; return false; },
+    async readMarketplace() { return null; },
+    async advanceMarketplace() { writes++; },
+  });
+  await assert.rejects(advanceMarketplace(f.adapter, request, f.bytes, null, request.commit), /marketplace candidate verification unavailable/);
+  assert.equal(preflights, 1);
+  assert.equal(writes, 0);
+});

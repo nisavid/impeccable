@@ -193,7 +193,7 @@ const qualified = (releaseId = 123) => ({ candidate: 'fixture', qualified: true,
 const heldBoundary = () => ({ candidate: 'fixture', custody: 'held', inventory: 'complete' });
 const draftRow = (draft = true) => ({ id: 123, tag_name: 'repack-v4.10.0', draft, prerelease: false });
 
-test('publish patches only the verified draft ID, once, and a published release takes no write', async () => {
+test('publish patches only the verified draft ID, once, and a published release takes no write and needs settlement', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
   try {
     const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [draftRow()], assets: { 123: bytes } });
@@ -201,8 +201,25 @@ test('publish patches only the verified draft ID, once, and a published release 
     assert.deepEqual(await dispatch('publish', adapter, bytes), { outcome: 'published-verified' });
     assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/releases/123', '--method', 'PATCH', '-F', 'draft=false']]);
     assert.deepEqual(state(), [draftRow(false)]);
-    assert.deepEqual(await dispatch('publish', adapter, bytes), { outcome: 'published-verified' });
+    await assert.rejects(dispatch('publish', adapter, bytes), /custody or prior attempt not settled/);
     assert.equal(writes().length, 1);
+    const settled = providerAdapter(gh, { boundary: () => ({ ...heldBoundary(), attemptSettled: true }), qualification: () => qualified() });
+    assert.deepEqual(await dispatch('publish', settled, bytes), { outcome: 'published-verified' });
+    assert.equal(writes().length, 1);
+    assert.deepEqual(state(), [draftRow(false)]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('publish over an already-public release writes nothing and succeeds only after settlement', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
+  try {
+    const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [draftRow(false)], assets: { 123: bytes } });
+    await assert.rejects(dispatch('publish', providerAdapter(gh, { boundary: heldBoundary, qualification: () => qualified() }), bytes), /custody or prior attempt not settled/);
+    assert.equal(writes().length, 0);
+    const settled = providerAdapter(gh, { boundary: () => ({ ...heldBoundary(), attemptSettled: true }), qualification: () => qualified() });
+    assert.deepEqual(await dispatch('publish', settled, bytes), { outcome: 'published-verified' });
+    assert.equal(writes().length, 0);
+    assert.deepEqual(state(), [draftRow(false)]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -404,4 +421,30 @@ test('marketplace preflight rejects wrong Claude catalog identity, version, or s
       assert.equal(await adapter.verifyMarketplaceCandidate(commit), i === 0);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('marketplace preflight requires a tree at the plugin path and a blob at the catalog path', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repack-object-types-'));
+  const fake = mkdtempSync(join(process.cwd(), '.fixture-types-gh-'));
+  try {
+    // The preflight runs no gh command; the fixture only satisfies the adapter's executable binding.
+    const gh = join(fake, 'gh.cjs'); writeFileSync(gh, '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+    execFileSync('git', ['init', '-q', root]);
+    const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+    const catalog = JSON.stringify({ name: 'nisavid-impeccable', plugins: [{ name: 'impeccable', version: '4.10.0', source: './plugins/impeccable' }] });
+    const commitTree = (label, files) => {
+      git('rm', '-rqf', '--ignore-unmatch', '.');
+      for (const [name, bytes] of Object.entries(files)) { mkdirSync(join(root, name, '..'), { recursive: true }); writeFileSync(join(root, name), bytes); }
+      git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', label);
+      const commit = git('rev-parse', 'HEAD');
+      const request = { objectDirectory: join(root, '.git/objects'), expectedObjects: git('rev-list', '--objects', '--no-object-names', commit).split('\n'), tag: 'repack-v4.10.0', assetName: 'asset.zip', catalogBlob: git('rev-parse', `${commit}:.claude-plugin/marketplace.json`), pluginTree: git('rev-parse', `${commit}:plugins/impeccable`) };
+      return { commit, adapter: githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, request }) };
+    };
+    const valid = commitTree('valid', { '.claude-plugin/marketplace.json': catalog, 'plugins/impeccable/plugin.json': '{}' });
+    assert.equal(await valid.adapter.verifyMarketplaceCandidate(valid.commit), true, 'a tree at the plugin path');
+    const blob = commitTree('plugin blob', { '.claude-plugin/marketplace.json': catalog, 'plugins/impeccable': '{}' });
+    assert.equal(await blob.adapter.verifyMarketplaceCandidate(blob.commit), false, 'a blob at the plugin path');
+    const tree = commitTree('catalog tree', { '.claude-plugin/marketplace.json/catalog': catalog, 'plugins/impeccable/plugin.json': '{}' });
+    assert.equal(await tree.adapter.verifyMarketplaceCandidate(tree.commit), false, 'a tree at the catalog path');
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(fake, { recursive: true, force: true }); }
 });

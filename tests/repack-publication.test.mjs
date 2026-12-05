@@ -224,8 +224,35 @@ test('check reports each first-release act its boundary names under that request
         fs.writeFileSync(file, JSON.stringify({ ...request, qualification: { path: join(dir, 'stale-qualification.json'), sha256: sha256(stale) } }));
         await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /qualification/);
       }
+      // A falsy qualification is no qualification; tag and draft never read one.
+      for (const literal of ['null', 'false', '0', '""']) {
+        fs.writeFileSync(join(dir, 'falsy-qualification.json'), literal);
+        fs.writeFileSync(file, JSON.stringify({ ...request, qualification: { path: join(dir, 'falsy-qualification.json'), sha256: sha256(Buffer.from(literal)) } }));
+        const checked = runPublicationCli(['check', file, ...approved(file)], noAdapter);
+        if (operation === 'publish' || operation === 'marketplace') await assert.rejects(checked, /qualification evidence unavailable/, `${operation} ${literal}`);
+        else assert.equal((await checked).outcome, 'checked', `${operation} ${literal}`);
+      }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('a draft act isolates its object graph before any adapter exists', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-draft-objects-'));
+  try {
+    const { file, request } = actRequest(dir, 'draft');
+    const partial = Buffer.from(JSON.stringify({ schema: 1, candidate: request.candidate, commit: request.commit, objects: [request.commit] }));
+    fs.writeFileSync(join(dir, 'partial-objects.json'), partial);
+    fs.writeFileSync(file, JSON.stringify({ ...request, objectInventory: { path: join(dir, 'partial-objects.json'), sha256: sha256(partial) } }));
+    await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], noAdapter), /object count mismatch|inventory mismatch/);
+    fs.mkdirSync(join(dir, 'empty-objects'));
+    fs.writeFileSync(file, JSON.stringify({ ...request, objectDirectory: join(dir, 'empty-objects') }));
+    await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], noAdapter), /cat-file -t|snapshot object is not a commit/);
+    fs.writeFileSync(file, JSON.stringify(request));
+    let built = 0;
+    await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], () => { built++; throw Error('adapter reached'); }), /adapter reached/);
+    assert.equal(built, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // This release's own earlier acts: a lower version, and rows at the reserved

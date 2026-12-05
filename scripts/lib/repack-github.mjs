@@ -157,6 +157,7 @@ export function githubAdapter({ repository, remote, request, boundary, qualifica
         const catalogBlob = run('/usr/bin/git', [...args, 'rev-parse', `${target}:.claude-plugin/marketplace.json`], { env: gitEnv });
         const pluginTree = run('/usr/bin/git', [...args, 'rev-parse', `${target}:plugins/impeccable`], { env: gitEnv });
         if (catalogBlob !== request.catalogBlob || pluginTree !== request.pluginTree) return false;
+        if (run('/usr/bin/git', [...args, 'cat-file', '-t', pluginTree], { env: gitEnv }) !== 'tree' || run('/usr/bin/git', [...args, 'cat-file', '-t', catalogBlob], { env: gitEnv }) !== 'blob') return false;
         const catalog = strictJson(run('/usr/bin/git', [...args, 'show', `${target}:.claude-plugin/marketplace.json`], { env: gitEnv }));
         return catalog?.name === 'nisavid-impeccable' && Array.isArray(catalog.plugins) && catalog.plugins.length === 1 && catalog.plugins[0]?.name === 'impeccable' && catalog.plugins[0]?.version === request.tag.slice('repack-v'.length) && catalog.plugins[0]?.source === './plugins/impeccable';
       });

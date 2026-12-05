@@ -79,7 +79,9 @@ export async function publish(adapter, request, bytes) {
     const before = await verifiedRelease(adapter, request, bytes, true);
     if (before.id !== release.id || before.assetId !== release.assetId) throw Error('release or asset replaced');
     await adapter.publishRelease(release.id);
-  } else if (release.draft !== false) throw Error('release state unknown');
+  } else if (release.draft === false) {
+    if ((await adapter.verifyBoundary(request))?.attemptSettled !== true) throw Error('custody or prior attempt not settled');
+  } else throw Error('release state unknown');
   const after = await verifiedRelease(adapter, request, bytes, false);
   if (after.id !== release.id || after.assetId !== release.assetId) throw Error('release or asset replaced');
   return { outcome: 'published-verified' };

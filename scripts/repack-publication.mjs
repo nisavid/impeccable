@@ -53,14 +53,14 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   if (!/^[a-f0-9]{64}$/.test(req.assetSha256) || createHash('sha256').update(bytes).digest('hex') !== req.assetSha256) throw Error('asset digest mismatch');
   const needsObjects = ['tag', 'draft', 'marketplace', 'marketplace-reviewed'].includes(act);
   const boundRequest = bindObjectInventory(act, req, needsObjects ? pin(req.objectInventory) : undefined);
-  const qualification = ['tag', 'draft'].includes(act) ? null : pin(req.qualification);
-  if (qualification && (qualification.candidate !== req.candidate || qualification.qualified !== true || qualification.snapshot !== req.commit || qualification.archiveSha256 !== req.assetSha256)) throw Error('qualification evidence unavailable');
+  const qualifies = value => value !== null && typeof value === 'object' && value.candidate === req.candidate && value.qualified === true && value.snapshot === req.commit && value.archiveSha256 === req.assetSha256;
+  if (['publish', 'marketplace'].includes(act) && !qualifies(pin(req.qualification))) throw Error('qualification evidence unavailable');
   validateReleaseTarget({ repository: req.repository, remote: req.remote, request: boundRequest });
-  if (operation === 'check') {
-    if (needsObjects) withIsolatedObjects({ objectDirectory: boundRequest.objectDirectory, commit: req.commit, expectedObjects: boundRequest.expectedObjects }, () => {});
-    return { outcome: 'checked', operation: act, requestSha256 };
-  }
-  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); return validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); }, qualification: () => { const current = pin(req.qualification); if (current.candidate !== req.candidate || current.qualified !== true || current.snapshot !== req.commit || current.archiveSha256 !== req.assetSha256) throw Error('qualification evidence unavailable'); return current; } });
+  // The tag transport and the marketplace preflight isolate the objects
+  // themselves; draft has no later isolation, so it runs check's here.
+  if (needsObjects && (operation === 'check' || act === 'draft')) withIsolatedObjects({ objectDirectory: boundRequest.objectDirectory, commit: req.commit, expectedObjects: boundRequest.expectedObjects }, () => {});
+  if (operation === 'check') return { outcome: 'checked', operation: act, requestSha256 };
+  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); return validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); }, qualification: () => { const current = pin(req.qualification); if (!qualifies(current)) throw Error('qualification evidence unavailable'); return current; } });
   const result = await dispatchFirstRelease({ operation: act, request: boundRequest, bytes, adapter });
   return result;
 }
