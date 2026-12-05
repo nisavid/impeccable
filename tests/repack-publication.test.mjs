@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import * as fs from 'node:fs';
+import * as crypto from 'node:crypto';
+
+const program = resolve('scripts/repack-publication.mjs');
+
+function exposure(dir, candidate) {
+  const cutoff = '2026-11-28T00:00:00Z';
+  const digest = b => crypto.createHash('sha256').update(b).digest('hex');
+  const scope = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', cutoff, sources: ['private'] }));
+  const source = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', sourceId: 'private', observedAt: cutoff, rows: [] })); fs.writeFileSync(join(dir, 'source.txt'), source);
+  const packet = Buffer.from(JSON.stringify({ candidate, attempt: 'attempt-1', coordinator: 'operator', cutoff, sources: [{ id: 'private', attempt: 'attempt-1', coordinator: 'operator', observedAt: cutoff, complete: true, evidencePath: join(dir, 'source.txt'), evidenceSha256: digest(source), rows: [] }] }));
+  fs.writeFileSync(join(dir, 'scope.json'), scope); fs.writeFileSync(join(dir, 'packet.json'), packet);
+  return { exposureScope: { path: join(dir, 'scope.json'), sha256: digest(scope) }, exposurePacket: { path: join(dir, 'packet.json'), sha256: digest(packet) } };
+}
+
+function identity(dir, asset) {
+  const digest = b => crypto.createHash('sha256').update(b).digest('hex');
+  const pin = (name, value) => { const bytes = Buffer.from(JSON.stringify(value)); fs.writeFileSync(join(dir, name), bytes); return { path: join(dir, name), sha256: digest(bytes) }; };
+  const reservation = pin('reservation.json', { schema: 1, version: '4.10.0', binding: { inputsSha256: 'b'.repeat(64) } });
+  const candidate = reservation.sha256, commit = 'a'.repeat(40), assetSha256 = digest(asset), assetName = 'impeccable-4.10.0.zip';
+  return { candidate, commit, tag: 'repack-v4.10.0', assetName, assetSha256, reservation,
+    candidateRecord: pin('candidate.json', { version: '4.10.0', tag: 'repack-v4.10.0', reservationSha256: candidate, archive: { name: assetName, sha256: assetSha256 } }),
+    snapshotBinding: pin('snapshot.json', { candidate, reservationSha256: candidate, inputsSha256: 'b'.repeat(64), commit }) };
+}
+
+test('stops before creating a tag when publication prerequisites are unavailable', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repack-publish-'));
+  try {
+    const remote = join(dir, 'remote.git');
+    const source = join(dir, 'source');
+    execFileSync('git', ['init', '--bare', '-q', remote]);
+    execFileSync('git', ['init', '-q', source]);
+    const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
+    const commit = git('rev-parse', 'HEAD');
+    const result = spawnSync(process.execPath, [program, 'tag', remote, '4.10.0', commit], { encoding: 'utf8', cwd: source });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Usage:/);
+    assert.equal(git('ls-remote', '--refs', remote), '');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('refuses a complete-looking request before any provider call while disabled', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repack-request-'));
+  try {
+    const { writeFileSync } = fs;
+    const { createHash } = crypto;
+    const asset = Buffer.from('candidate');
+    const ident = identity(dir, asset);
+    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+    writeFileSync(join(dir, 'evidence.json'), evidence); writeFileSync(join(dir, 'asset.zip'), asset);
+    const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit: 'a'.repeat(40), objects: ['a'.repeat(40)] }));
+    writeFileSync(join(dir, 'objects.json'), objects);
+    writeFileSync(join(dir, 'request.json'), JSON.stringify({ ...exposure(dir, ident.candidate), ...ident, objectDirectory: dir, asset: join(dir, 'asset.zip'), assetSha256: digest(asset), boundary: { path: join(dir, 'evidence.json'), sha256: digest(evidence) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } }));
+    const result = spawnSync(process.execPath, [program, 'draft', join(dir, 'request.json')], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /invalid destination/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('emits an existing-marketplace planner request without authorizing removals', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repack-plan-'));
+  try {
+    const request = join(dir, 'request.json');
+    fs.writeFileSync(request, JSON.stringify({ remote: 'origin', snapshot: 'a'.repeat(40), taskOwned: ['a'.repeat(40)] }));
+    const result = spawnSync(process.execPath, [program, 'plan-marketplace', request], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const plan = JSON.parse(result.stdout);
+    assert.deepEqual(plan.removal_authorized_commits, []);
+    assert.equal(plan.explicit_destination.ref, 'refs/heads/marketplace');
+    assert.equal(plan.allow_create, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('rejects an object inventory bound to a different candidate', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repack-inventory-'));
+  try {
+    const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+    const asset = Buffer.from('candidate');
+    const ident = identity(dir, asset);
+    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
+    const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: 'different', commit: 'a'.repeat(40), objects: ['a'.repeat(40)] }));
+    for (const [name, bytes] of [['evidence.json', evidence], ['asset.zip', asset], ['objects.json', objects]]) fs.writeFileSync(join(dir, name), bytes);
+    const req = { ...exposure(dir, ident.candidate), ...ident, objectDirectory: dir, asset: join(dir, 'asset.zip'), assetSha256: digest(asset), boundary: { path: join(dir, 'evidence.json'), sha256: digest(evidence) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } };
+    fs.writeFileSync(join(dir, 'request.json'), JSON.stringify(req));
+    const result = spawnSync(process.execPath, [program, 'draft', join(dir, 'request.json')], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /object inventory identity mismatch/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('documented bound planner input reaches disabled guard without invoking planner', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repack-doc-planner-'));
+  try {
+    const binding = Buffer.from(JSON.stringify({ profile: 'host-compatible', python: '/usr/bin/python3', pythonSha256: 'a'.repeat(64), scripts: '/fixture/scripts', files: {} }));
+    fs.writeFileSync(join(dir, 'binding.json'), binding); fs.writeFileSync(join(dir, 'planner-request.json'), '{}'); fs.writeFileSync(join(dir, 'issued.json'), '{}');
+    const request = { issuedManifest: join(dir, 'issued.json'), snapshotRepository: '/fixture/snapshot', plannerRequest: join(dir, 'planner-request.json'), versionkeepingBinding: { path: join(dir, 'binding.json'), sha256: crypto.createHash('sha256').update(binding).digest('hex') } };
+    fs.writeFileSync(join(dir, 'request.json'), JSON.stringify(request));
+    const result = spawnSync(process.execPath, [program, 'plan-versionkeeping', join(dir, 'request.json')], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /Existing-ref marketplace operations disabled/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('rejects duplicate keys in a planner input before producing a request', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repack-duplicate-'));
+  try {
+    const file = join(dir, 'request.json');
+    fs.writeFileSync(file, `{"remote":"origin","remote":"other","snapshot":"${'a'.repeat(40)}","taskOwned":["${'a'.repeat(40)}"]}`);
+    const result = spawnSync(process.execPath, [program, 'plan-marketplace', file], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /duplicate JSON key/); assert.equal(result.stdout, '');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI passes pinned objects through the GitHub adapter to an offline tag transport', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-cli-fixture-'));
+  try {
+    const asset = Buffer.from('candidate'), ident = identity(dir, asset), digest = b => crypto.createHash('sha256').update(b).digest('hex');
+    const exp = exposure(dir, ident.candidate);
+    const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
+    const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit: ident.commit, objects: [ident.commit] }));
+    fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), objects); fs.writeFileSync(join(dir, 'asset.zip'), asset);
+    const req = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', expectedObjects: ['f'.repeat(40)], objectDirectory: dir, asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: digest(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } };
+    const file = join(dir, 'request.json'), raw = Buffer.from(JSON.stringify(req)); fs.writeFileSync(file, raw);
+    const { githubAdapter } = await import('../scripts/lib/repack-github.mjs');
+    const fakeDir = mkdtempSync(join(process.cwd(), '.fixture-cli-gh-'));
+    try {
+      const gh = join(fakeDir, 'gh.cjs'), state = join(fakeDir, 'tag');
+      fs.writeFileSync(gh, `#!/usr/bin/node\nconst fs=require('fs'),p=process.argv[3],f=${JSON.stringify(state)}; if(p.includes('/git/ref/tags/')) { if(!fs.existsSync(f)) { console.error('not found (HTTP 404)'); process.exit(1); } process.stdout.write(JSON.stringify({ref:'refs/tags/repack-v4.10.0',object:{type:'commit',sha:fs.readFileSync(f,'utf8')}})); } else process.exit(1);\n`, { mode: 0o755 });
+      let calls = 0;
+      const factory = options => {
+        calls++; assert.deepEqual(options.request.expectedObjects, [req.commit]);
+        assert.notDeepEqual(options.request.expectedObjects, req.expectedObjects);
+        return githubAdapter({ ...options, ghExecutable: gh, tagPush: ({ commit, expectedObjects }) => { assert.deepEqual(expectedObjects, [req.commit]); fs.writeFileSync(state, commit); } });
+      };
+      const result = await runPublicationCli(['tag', file], factory);
+      assert.equal(result.outcome, 'tag-verified'); assert.equal(fs.readFileSync(state, 'utf8'), req.commit); assert.equal(calls, 1);
+    } finally { rmSync(fakeDir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

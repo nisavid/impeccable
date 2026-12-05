@@ -1,0 +1,21 @@
+import { execFileSync } from 'node:child_process';
+import { bindHostExecutable } from './repack-host-executable.mjs';
+import { verifyTagProvider } from './repack-tag-provider.mjs';
+import { withIsolatedObjects } from './repack-isolate-objects.mjs';
+
+export function pushTag({ repository, objectDirectory, expectedObjects, tag, commit }) {
+  if (repository !== 'nisavid/impeccable' || !/^repack-v[0-9A-Za-z.+-]+$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit) || !Array.isArray(expectedObjects) || !expectedObjects.includes(commit) || expectedObjects.some(id => !/^[a-f0-9]{40}$/.test(id))) throw Error('invalid tag transport input');
+  const checks = ['/usr/bin/git', '/usr/bin/gh'].map(bindHostExecutable);
+  const check = () => checks.forEach(checkIdentity => checkIdentity());
+  const provider = () => verifyTagProvider(execFileSync, '/usr/bin/gh', checks[1]);
+  provider();
+  return withIsolatedObjects({ objectDirectory, commit, expectedObjects }, ({ bare, root, env }) => {
+    const ref = `refs/tags/${tag}`;
+    const transportEnv = { ...env, HOME: process.env.HOME, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}), ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}) };
+    const args = [`--git-dir=${bare}`, '-c', `core.hooksPath=${root}`, '-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=!/usr/bin/gh auth git-credential', '-c', 'http.sslVerify=true', '-c', 'http.followRedirects=false', '-c', 'core.fsmonitor=false', '-c', 'push.gpgSign=false', 'push', `--force-with-lease=${ref}:`, 'https://github.com/nisavid/impeccable.git', `${commit}:${ref}`];
+    check(); provider();
+    try { execFileSync('/usr/bin/git', args, { cwd: root, env: transportEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 }); }
+    catch { throw Error('tag push failed or outcome unknown'); }
+    check(); provider();
+  });
+}
