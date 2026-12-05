@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -91,49 +92,80 @@ esac
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// Follows GitHub's documented release endpoints: get-by-tag returns only a
-// published release, so drafts are visible only through the paginated list.
-function releaseProvider(dir, { releases = [], tag = null } = {}) {
-  writeFileSync(join(dir, 'releases.json'), JSON.stringify(releases));
+// gh api's documented request rules: -f sends a string, -F converts true,
+// false, null and integers to JSON, and any field turns the default GET into
+// POST unless --method overrides it.
+const GH_FAKE_FIELDS = `const fields={}; let method=null;
+for(let i=2;i<a.length;i++){ const f=a[i]; if(f==='--method'||f==='-X'){method=a[++i];continue;} if(f==='-H'||f==='--input'){i++;continue;}
+ if(['-f','--raw-field','-F','--field'].includes(f)){ const kv=a[++i], k=kv.slice(0,kv.indexOf('=')), v=kv.slice(kv.indexOf('=')+1); if(f==='-F'||f==='--field'){ if(v.startsWith('@')) process.exit(9); fields[k]=v==='true'?true:v==='false'?false:v==='null'?null:/^-?\\d+$/.test(v)?Number(v):v; } else fields[k]=v; } }
+method=method||(Object.keys(fields).length?'POST':'GET');`;
+const method = args => args.includes('--method') ? args[args.indexOf('--method') + 1] : args.some(x => ['-f', '-F', '--field', '--raw-field'].includes(x)) ? 'POST' : 'GET';
+
+// Follows GitHub's documented release and ref endpoints. Get-by-tag returns
+// only a published release, so drafts are visible only through the paginated
+// list. Create release requires tag_name and stores the typed draft and
+// prerelease fields; this fake also refuses any create that is not a typed
+// draft, so a published-release creation cannot pass unnoticed. Update a
+// release answers 404 for an unknown ID, and draft=false publishes it. Delete
+// a release removes it. Create ref takes a fully qualified ref and a sha and
+// refuses one that exists.
+function releaseProvider(dir, { releases = [], tag = null, assets = {} } = {}) {
+  writeFileSync(join(dir, 'releases.json'), JSON.stringify(releases)); writeFileSync(join(dir, 'refs.json'), '{}');
   if (tag) writeFileSync(join(dir, 'tag'), tag);
+  for (const [id, bytes] of Object.entries(assets)) writeFileSync(join(dir, `asset-${id}`), bytes);
   const gh = join(dir, 'gh.cjs');
   writeFileSync(gh, `#!/usr/bin/node
 const fs=require('fs'), path=require('path'), a=process.argv.slice(2), d=${JSON.stringify(dir)}, p=a[1];
 fs.appendFileSync(path.join(d,'calls'), JSON.stringify(a)+'\\n');
-const file=path.join(d,'releases.json'), rows=()=>JSON.parse(fs.readFileSync(file,'utf8')), asset=id=>path.join(d,'asset-'+id);
-const out=v=>process.stdout.write(typeof v==='string'||Buffer.isBuffer(v)?v:JSON.stringify(v)), missing=()=>{console.error('gh: Not Found (HTTP 404)');process.exit(1);};
-const page=()=>Number(p.match(/[?&]page=(\\d+)$/)[1]);
+${GH_FAKE_FIELDS}
+const file=path.join(d,'releases.json'), rows=()=>JSON.parse(fs.readFileSync(file,'utf8')), save=all=>fs.writeFileSync(file,JSON.stringify(all)), asset=id=>path.join(d,'asset-'+id);
+const refsFile=path.join(d,'refs.json'), refs=()=>JSON.parse(fs.readFileSync(refsFile,'utf8'));
+const out=v=>process.stdout.write(typeof v==='string'||Buffer.isBuffer(v)?v:JSON.stringify(v)), fail=(code,msg)=>{console.error('gh: '+msg+' (HTTP '+code+')');process.exit(1);}, missing=()=>fail(404,'Not Found');
+const page=()=>Number(p.match(/[?&]page=(\\d+)$/)[1]), byId=p.match(/\\/releases\\/(\\d+)$/);
 if(a[0]!=='api') process.exit(9);
-if(p.startsWith('https://uploads.github.com/')) { const id=p.match(/\\/releases\\/(\\d+)\\/assets\\?name=/)[1]; if(fs.existsSync(asset(id))) process.exit(8); fs.copyFileSync(a[a.indexOf('--input')+1],asset(id)); }
+if(p.startsWith('https://uploads.github.com/')) { if(method!=='POST') process.exit(7); const id=p.match(/\\/releases\\/(\\d+)\\/assets\\?name=/)[1]; if(fs.existsSync(asset(id))) process.exit(8); fs.copyFileSync(a[a.indexOf('--input')+1],asset(id)); }
 else if(p.includes('/git/ref/tags/')) { if(!fs.existsSync(path.join(d,'tag'))) missing(); out({ref:'refs/tags/repack-v4.10.0',object:{type:'commit',sha:fs.readFileSync(path.join(d,'tag'),'utf8')}}); }
+else if(p.includes('/git/ref/')) { const name='refs/'+p.split('/git/ref/')[1], sha=refs()[name]; if(method!=='GET') process.exit(7); if(!sha) missing(); out({ref:name,object:{type:'commit',sha}}); }
+else if(p.endsWith('/git/refs')) { if(method!=='POST') process.exit(7); const {ref,sha}=fields, all=refs(); if(typeof ref!=='string'||!ref.startsWith('refs')||ref.split('/').length<3||typeof sha!=='string') fail(422,'Validation Failed'); if(all[ref]) fail(422,'Reference already exists'); all[ref]=sha; fs.writeFileSync(refsFile,JSON.stringify(all)); out({ref,object:{type:'commit',sha}}); }
 else if(p.includes('/releases/tags/')) { const row=rows().find(r=>r.tag_name===decodeURIComponent(p.split('/releases/tags/')[1])&&r.draft===false); if(!row) missing(); out(row); }
 else if(/\\/releases\\?per_page=100&page=\\d+$/.test(p)) out(page()===1?rows():[]);
 else if(/\\/releases\\/\\d+\\/assets\\?per_page=100&page=\\d+$/.test(p)) { const id=p.match(/releases\\/(\\d+)\\/assets/)[1]; out(page()===1&&fs.existsSync(asset(id))?[{id:456,name:'asset.zip',size:fs.statSync(asset(id)).size}]:[]); }
 else if(p.endsWith('/releases/assets/456')) { const held=rows().map(r=>asset(r.id)).filter(f=>fs.existsSync(f)); if(held.length!==1) process.exit(10); out(fs.readFileSync(held[0])); }
-else if(p.endsWith('/releases') && a.includes('POST')) { const all=rows(), row={id:123+all.length,tag_name:a.find(x=>x.startsWith('tag_name=')).slice(9),draft:true,prerelease:false}; all.push(row); fs.writeFileSync(file,JSON.stringify(all)); out(row); }
+else if(p.endsWith('/releases')) { if(method!=='POST') process.exit(7); if(typeof fields.tag_name!=='string') fail(422,'Validation Failed'); if(fields.draft!==true) fail(422,'fixture accepts only a typed draft=true create'); if(fields.prerelease!==undefined&&typeof fields.prerelease!=='boolean') fail(422,'Validation Failed');
+  const all=rows(), row={id:123+all.length,tag_name:fields.tag_name,name:fields.name,draft:true,prerelease:fields.prerelease??false}; all.push(row); save(all); out(row); }
+else if(byId) { const all=rows(), i=all.findIndex(r=>String(r.id)===byId[1]); if(i<0) missing();
+  if(method==='PATCH') { for(const k of ['draft','prerelease']) if(k in fields&&typeof fields[k]!=='boolean') fail(422,'Validation Failed'); Object.assign(all[i],fields); save(all); out(all[i]); }
+  else if(method==='DELETE') { fs.rmSync(asset(all[i].id),{force:true}); all.splice(i,1); save(all); }
+  else process.exit(7); }
 else process.exit(7);
 `, { mode: 0o755 });
-  const calls = () => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-  const posts = () => calls().filter(args => args.includes('POST'));
-  return { gh, posts };
+  const calls = () => { try { return readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
+  const writes = () => calls().filter(args => method(args) !== 'GET');
+  const state = () => JSON.parse(readFileSync(join(dir, 'releases.json'), 'utf8'));
+  return { gh, writes, state };
 }
 
+const releaseRequest = { candidate: 'fixture', tag: 'repack-v4.10.0', commit: 'a'.repeat(40), assetName: 'asset.zip' };
+const providerAdapter = (gh, extra = {}) => githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, environment: { PATH: '/usr/bin:/bin' }, verifyProvider: () => {}, request: releaseRequest, tagPush: () => assert.fail('no tag push expected'), ...extra });
+const dispatch = (operation, adapter, bytes) => import('../scripts/lib/repack-first-release-dispatch.mjs').then(({ dispatchFirstRelease }) => dispatchFirstRelease({ operation, request: releaseRequest, bytes, adapter }));
+
 function draftRun(dir, gh, settled) {
-  const request = { candidate: 'fixture', tag: 'repack-v4.10.0', commit: 'a'.repeat(40), assetName: 'asset.zip' };
-  const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, environment: { PATH: '/usr/bin:/bin' }, verifyProvider: () => {}, request, boundary: () => ({ candidate: 'fixture', custody: 'held', inventory: 'complete', attemptSettled: settled() }), tagPush: () => assert.fail('draft never creates a tag') });
-  return import('../scripts/lib/repack-first-release-dispatch.mjs').then(({ dispatchFirstRelease }) => dispatchFirstRelease({ operation: 'draft', request, bytes: Buffer.from('fixture bytes'), adapter }));
+  const adapter = providerAdapter(gh, { boundary: () => ({ candidate: 'fixture', custody: 'held', inventory: 'complete', attemptSettled: settled() }) });
+  return dispatch('draft', adapter, Buffer.from('fixture bytes'));
 }
 
 test('draft creates one release found through the list, and a settled rerun writes nothing', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-provider-'));
   try {
-    const { gh, posts } = releaseProvider(dir, { tag: 'a'.repeat(40) }); let settled = false;
+    const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40) }); let settled = false;
     assert.deepEqual(await draftRun(dir, gh, () => settled), { outcome: 'draft-verified', releaseId: 123, assetId: 456 });
-    assert.equal(posts().filter(args => args[1].endsWith('/releases')).length, 1);
-    assert.equal(posts().filter(args => args[1].startsWith('https://uploads.github.com/')).length, 1);
-    const before = posts().length; settled = true;
+    assert.deepEqual(writes().filter(args => args[1].endsWith('/releases')), [['api', 'repos/nisavid/impeccable/releases', '--method', 'POST', '-f', 'tag_name=repack-v4.10.0', '-f', 'name=repack-v4.10.0', '-F', 'draft=true', '-F', 'prerelease=false']]);
+    assert.equal(writes().filter(args => args[1].startsWith('https://uploads.github.com/')).length, 1);
+    assert.equal(writes().length, 2);
+    assert.deepEqual(state().map(({ id, draft, prerelease }) => ({ id, draft, prerelease })), [{ id: 123, draft: true, prerelease: false }]);
+    settled = true;
     assert.deepEqual(await draftRun(dir, gh, () => settled), { outcome: 'draft-verified', releaseId: 123, assetId: 456 });
-    assert.equal(posts().length, before);
+    assert.equal(writes().length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -141,18 +173,74 @@ test('two releases with the same tag stop the draft run before any write', async
   const dir = mkdtempSync(join(process.cwd(), '.fixture-provider-'));
   try {
     const row = { tag_name: 'repack-v4.10.0', draft: true, prerelease: false };
-    const { gh, posts } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [{ id: 123, ...row }, { id: 124, ...row }] });
+    const { gh, writes } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [{ id: 123, ...row }, { id: 124, ...row }] });
     await assert.rejects(draftRun(dir, gh, () => true), /ambiguous release/);
-    assert.equal(posts().length, 0);
+    assert.equal(writes().length, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('an existing draft from an unsettled attempt stops the run before any upload', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-provider-'));
   try {
-    const { gh, posts } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [{ id: 123, tag_name: 'repack-v4.10.0', draft: true, prerelease: false }] });
+    const { gh, writes } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [{ id: 123, tag_name: 'repack-v4.10.0', draft: true, prerelease: false }] });
     await assert.rejects(draftRun(dir, gh, () => false), /not settled/);
-    assert.equal(posts().length, 0);
+    assert.equal(writes().length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const bytes = Buffer.from('qualified archive');
+const qualified = (releaseId = 123) => ({ candidate: 'fixture', qualified: true, snapshot: 'a'.repeat(40), archiveSha256: createHash('sha256').update(bytes).digest('hex'), releaseId, assetId: 456 });
+const heldBoundary = () => ({ candidate: 'fixture', custody: 'held', inventory: 'complete' });
+const draftRow = (draft = true) => ({ id: 123, tag_name: 'repack-v4.10.0', draft, prerelease: false });
+
+test('publish patches only the verified draft ID, once, and a published release takes no write', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
+  try {
+    const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [draftRow()], assets: { 123: bytes } });
+    const adapter = providerAdapter(gh, { boundary: heldBoundary, qualification: () => qualified() });
+    assert.deepEqual(await dispatch('publish', adapter, bytes), { outcome: 'published-verified' });
+    assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/releases/123', '--method', 'PATCH', '-F', 'draft=false']]);
+    assert.deepEqual(state(), [draftRow(false)]);
+    assert.deepEqual(await dispatch('publish', adapter, bytes), { outcome: 'published-verified' });
+    assert.equal(writes().length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('publish writes nothing when the qualified release ID differs from the found draft', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
+  try {
+    const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [draftRow()], assets: { 123: bytes } });
+    await assert.rejects(dispatch('publish', providerAdapter(gh, { boundary: heldBoundary, qualification: () => qualified(124) }), bytes), /identity unavailable or replaced/);
+    assert.equal(writes().length, 0);
+    assert.deepEqual(state(), [draftRow()]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('publishRelease refuses another ID or a published release before writing', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
+  try {
+    const draft = releaseProvider(dir, { releases: [draftRow()] });
+    await assert.rejects(providerAdapter(draft.gh).publishRelease(124), /draft identity unavailable/);
+    assert.equal(draft.writes().length, 0);
+    rmSync(join(dir, 'calls'), { force: true });
+    const published = releaseProvider(dir, { releases: [draftRow(false)] });
+    await assert.rejects(providerAdapter(published.gh).publishRelease(123), /draft identity unavailable/);
+    assert.equal(published.writes().length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('marketplace creates only refs/heads/marketplace at the given target, once', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-marketplace-'));
+  try {
+    const { gh, writes } = releaseProvider(dir); const target = 'b'.repeat(40);
+    const adapter = providerAdapter(gh);
+    assert.equal(await adapter.readMarketplace(), null);
+    await adapter.advanceMarketplace(null, target);
+    assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/git/refs', '--method', 'POST', '-f', 'ref=refs/heads/marketplace', '-f', `sha=${target}`]]);
+    assert.equal(await adapter.readMarketplace(), target);
+    await assert.rejects(adapter.advanceMarketplace(null, target), /outcome unknown/);
+    await assert.rejects(adapter.advanceMarketplace(target, 'c'.repeat(40)), /exact-lease route/);
+    assert.equal(writes().length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

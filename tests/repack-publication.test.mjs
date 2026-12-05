@@ -43,8 +43,9 @@ function actRequest(dir, operation) {
   const asset = Buffer.from('candidate'), ident = identity(dir, asset, commit), exp = exposure(dir, ident.candidate);
   const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
   const inventory = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit, objects }));
-  fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), inventory); fs.writeFileSync(join(dir, 'asset.zip'), asset);
-  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) } };
+  const qualification = Buffer.from(JSON.stringify({ candidate: ident.candidate, qualified: true, snapshot: commit, archiveSha256: sha256(asset), releaseId: 123, assetId: 456 }));
+  fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), inventory); fs.writeFileSync(join(dir, 'asset.zip'), asset); fs.writeFileSync(join(dir, 'qualification.json'), qualification);
+  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) }, qualification: { path: join(dir, 'qualification.json'), sha256: sha256(qualification) } };
   const file = join(dir, 'request.json'); fs.writeFileSync(file, JSON.stringify(request));
   return { file, request };
 }
@@ -206,4 +207,22 @@ test('check runs the local validations of the named operation and builds no adap
     fs.writeFileSync(file, JSON.stringify({ ...request, objectInventory: { path: join(dir, 'partial-objects.json'), sha256: sha256(objects) } }));
     await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /object count mismatch|inventory mismatch/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('check reports each first-release act its boundary names under that request digest', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  for (const operation of ['tag', 'draft', 'publish', 'marketplace']) {
+    const dir = mkdtempSync(join(tmpdir(), `repack-check-${operation}-`));
+    try {
+      const { file, request } = actRequest(dir, operation);
+      const digest = approved(file)[1];
+      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { outcome: 'checked', operation, requestSha256: digest });
+      if (operation === 'publish' || operation === 'marketplace') {
+        const stale = Buffer.from(JSON.stringify({ candidate: request.candidate, qualified: true, snapshot: 'f'.repeat(40), archiveSha256: request.assetSha256 }));
+        fs.writeFileSync(join(dir, 'stale-qualification.json'), stale);
+        fs.writeFileSync(file, JSON.stringify({ ...request, qualification: { path: join(dir, 'stale-qualification.json'), sha256: sha256(stale) } }));
+        await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /qualification/);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
 });

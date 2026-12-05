@@ -34,7 +34,9 @@ test('the shipped push argv creates only an absent tag through the GitHub-scoped
     const tag = 'repack-v4.10.0', ref = `refs/tags/${tag}`;
     const shipped = sha => tagPushArgs({ bare: join(source, '.git'), hooks, tag, commit: sha });
     const args = shipped(candidate);
-    assert.deepEqual(args.slice(args.indexOf('push')), ['push', `--force-with-lease=${ref}:`, 'https://github.com/nisavid/impeccable.git', `${candidate}:${ref}`]);
+    // Every flag is pinned: hooks from the isolated root, no inherited helper,
+    // TLS verification, no redirects, no fsmonitor, and no signing prompt.
+    assert.deepEqual(args, [`--git-dir=${join(source, '.git')}`, '-c', `core.hooksPath=${hooks}`, '-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=!/usr/bin/gh auth git-credential', '-c', 'http.sslVerify=true', '-c', 'http.followRedirects=false', '-c', 'core.fsmonitor=false', '-c', 'push.gpgSign=false', 'push', `--force-with-lease=${ref}:`, 'https://github.com/nisavid/impeccable.git', `${candidate}:${ref}`]);
     const local = list => {
       const swaps = [['https://github.com/nisavid/impeccable.git', remote], ['credential.https://github.com.helper=!/usr/bin/gh auth git-credential', `credential.https://github.com.helper=!${stub}`]];
       for (const [from] of swaps) assert.equal(list.filter(arg => arg === from).length, 1, `shipped argv must contain ${from} once`);
