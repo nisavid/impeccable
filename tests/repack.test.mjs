@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { allocateVersion, selectRelease, reserveCandidate } from '../scripts/repack.mjs';
 import { jsonBytes } from '../scripts/lib/repack-package.mjs';
+import { validateExposureRows } from '../scripts/lib/repack-version.mjs';
 
 test('allocates matching upstream version, then monotonic packaging and upstream corrections', () => {
   const inventory = { complete: true, records: [] };
@@ -33,6 +34,44 @@ test('accepts only a boolean or absent advance flag', () => {
   for (const advance of ['false', 'true', 0, 1, null, {}]) {
     assert.throws(() => allocateVersion('4.8.0', inventory, { advance }), /Advance must be true, false, or absent/);
   }
+});
+
+const reserved = { version: '4.10.0', reservationSha256: 'a'.repeat(64), archiveSha256: 'b'.repeat(64), inputsSha256: 'c'.repeat(64) };
+const own = { version: '4.10.0', reservationSha256: reserved.reservationSha256 };
+
+test('exposure rows pass below the reserved version and as this reservation at it', () => {
+  validateExposureRows([], reserved);
+  validateExposureRows([own], reserved);
+  validateExposureRows([{ ...own, archiveSha256: reserved.archiveSha256, inputsSha256: reserved.inputsSha256 }], reserved);
+  validateExposureRows([own, { ...own, archiveSha256: reserved.archiveSha256 }, { ...own, inputsSha256: reserved.inputsSha256 }], reserved);
+  validateExposureRows([{ version: '4.9.9' }, { version: '4.9.1+from.4.9.0', archiveSha256: 'd'.repeat(64) }, { version: '3.99.0' }], reserved);
+  const corrected = { ...reserved, version: '4.10.1+from.4.10.0' };
+  validateExposureRows([{ version: '4.10.0', archiveSha256: 'd'.repeat(64) }, { ...own, version: corrected.version }], corrected);
+});
+
+test('exposure rows at or above the reserved version fail closed unless they are this reservation', () => {
+  const corrected = { ...reserved, version: '4.10.1+from.4.10.0' };
+  for (const [name, row, expected, against = reserved] of [
+    ['another reservation', { ...own, reservationSha256: 'd'.repeat(64) }, /Conflicting exposure at the reserved version: 4\.10\.0/],
+    ['another archive', { ...own, archiveSha256: 'd'.repeat(64) }, /Conflicting exposure/],
+    ['other inputs', { ...own, inputsSha256: 'd'.repeat(64) }, /Conflicting exposure/],
+    ['no digest', { version: '4.10.0' }, /Conflicting exposure/],
+    ['matching archive without the reservation digest', { version: '4.10.0', archiveSha256: reserved.archiveSha256, inputsSha256: reserved.inputsSha256 }, /Conflicting exposure/],
+    ['equal number written differently', { ...own, version: '4.10.1' }, /Conflicting exposure at the reserved version: 4\.10\.1$/, corrected],
+    ['higher patch', { version: '4.10.1+from.4.10.0' }, /above the reserved version: 4\.10\.1\+from\.4\.10\.0/],
+    ['higher patch with this reservation', { ...own, version: '4.10.1' }, /above the reserved version/],
+    ['newer line', { version: '4.11.0' }, /above the reserved version/],
+    ['newer major', { version: '5.0.0' }, /above the reserved version/],
+    ['unparseable version', { version: 'not-a-version' }, /Invalid stable version/],
+    ['leading zero', { version: '04.10.0' }, /Invalid stable version/],
+    ['bad provenance', { version: '4.9.2+from.4.8.0' }, /Invalid upstream provenance/],
+    ['malformed digest', { ...own, archiveSha256: 'B'.repeat(64) }, /Invalid exposed identity digest/],
+    ['malformed digest below the reserved version', { version: '4.9.0', reservationSha256: 'd'.repeat(63) }, /Invalid exposed identity digest/],
+    ['missing row', null, /Invalid stable version/],
+  ]) {
+    assert.throws(() => validateExposureRows([own, row], against), expected, name);
+  }
+  assert.throws(() => validateExposureRows(undefined, reserved), /must be an array/);
 });
 
 test('selects numerically highest stable skill release only after complete enumeration', () => {
