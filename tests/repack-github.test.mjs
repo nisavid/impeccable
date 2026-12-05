@@ -114,7 +114,7 @@ function releaseProvider(dir, { releases = [], tag = null, assets = {} } = {}) {
   if (tag) writeFileSync(join(dir, 'tag'), tag);
   for (const [id, bytes] of Object.entries(assets)) writeFileSync(join(dir, `asset-${id}`), bytes);
   const gh = join(dir, 'gh.cjs');
-  writeFileSync(gh, `#!/usr/bin/node
+  writeFileSync(gh, `#!${process.execPath}
 const fs=require('fs'), path=require('path'), a=process.argv.slice(2), d=${JSON.stringify(dir)}, p=a[1];
 fs.appendFileSync(path.join(d,'calls'), JSON.stringify(a)+'\\n');
 ${GH_FAKE_FIELDS}
@@ -283,7 +283,7 @@ test('reads marketplace tree identities from remote and checks ref again', async
   const dir = mkdtempSync(join(process.cwd(), '.fixture-tree-'));
   try {
     const sha = c => c.repeat(40), gh = join(dir, 'gh.cjs');
-    const script = `#!/usr/bin/node
+    const script = `#!${process.execPath}
 const a=process.argv.slice(2), p=a[1], sha=c=>c.repeat(40);
 let row;
 if(p.endsWith('/git/ref/heads/marketplace')) row={ref:'refs/heads/marketplace',object:{type:'commit',sha:sha('a')}};
@@ -302,7 +302,7 @@ test('rejects release replacement during the asset download', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-race-'));
   try {
     const gh = join(dir, 'gh.cjs');
-    writeFileSync(gh, `#!/usr/bin/node
+    writeFileSync(gh, `#!${process.execPath}
 const fs=require('fs'), p=process.argv[3], state=${JSON.stringify(join(dir, 'state'))};
 if(p.includes('/releases/tags/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }
 else if(p.includes('/releases?')) { if(p.endsWith('page=2')) process.stdout.write('[]'); else { const n=fs.existsSync(state)?2:1; fs.writeFileSync(state,'1'); process.stdout.write(JSON.stringify([{id:n,tag_name:'repack-v4.10.0',draft:true,prerelease:false}])); } }
@@ -349,7 +349,7 @@ test('an upload bound to a deleted release ID never targets the replacement', as
   const dir = mkdtempSync(join(process.cwd(), '.fixture-upload-'));
   try {
     const gh = join(dir, 'gh.cjs'), log = join(dir, 'calls');
-    writeFileSync(gh, `#!/usr/bin/node\nconst fs=require('fs'); fs.appendFileSync(${JSON.stringify(log)},process.argv.slice(2).join(' ')+'\\n'); process.exit(1);\n`, { mode: 0o755 });
+    writeFileSync(gh, `#!${process.execPath}\nconst fs=require('fs'); fs.appendFileSync(${JSON.stringify(log)},process.argv.slice(2).join(' ')+'\\n'); process.exit(1);\n`, { mode: 0o755 });
     const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
     await assert.rejects(adapter.uploadAsset(123, Buffer.from('candidate')), /outcome unknown/);
     const output = (await import('node:fs')).readFileSync(log, 'utf8');
@@ -379,7 +379,7 @@ test('a timed-out mutation is an unknown outcome', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-timeout-'));
   try {
     const gh = join(dir, 'gh.cjs');
-    writeFileSync(gh, '#!/usr/bin/node\nsetTimeout(() => {}, 2000);\n', { mode: 0o755 });
+    writeFileSync(gh, `#!${process.execPath}\nsetTimeout(() => {}, 2000);\n`, { mode: 0o755 });
     const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 40, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
     await assert.rejects(adapter.createDraft(), /outcome unknown/);
   } finally { rmSync(dir, { recursive: true, force: true }); }

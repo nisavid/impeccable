@@ -155,7 +155,7 @@ test('CLI passes pinned objects through the GitHub adapter to an offline tag tra
     const fakeDir = mkdtempSync(join(process.cwd(), '.fixture-cli-gh-'));
     try {
       const gh = join(fakeDir, 'gh.cjs'), state = join(fakeDir, 'tag');
-      fs.writeFileSync(gh, `#!/usr/bin/node\nconst fs=require('fs'),p=process.argv[3],f=${JSON.stringify(state)}; if(p.includes('/git/ref/tags/')) { if(!fs.existsSync(f)) { console.error('not found (HTTP 404)'); process.exit(1); } process.stdout.write(JSON.stringify({ref:'refs/tags/repack-v4.10.0',object:{type:'commit',sha:fs.readFileSync(f,'utf8')}})); } else process.exit(1);\n`, { mode: 0o755 });
+      fs.writeFileSync(gh, `#!${process.execPath}\nconst fs=require('fs'),p=process.argv[3],f=${JSON.stringify(state)}; if(p.includes('/git/ref/tags/')) { if(!fs.existsSync(f)) { console.error('not found (HTTP 404)'); process.exit(1); } process.stdout.write(JSON.stringify({ref:'refs/tags/repack-v4.10.0',object:{type:'commit',sha:fs.readFileSync(f,'utf8')}})); } else process.exit(1);\n`, { mode: 0o755 });
       let calls = 0;
       const factory = options => {
         calls++; assert.deepEqual(options.request.expectedObjects, [req.commit]);
