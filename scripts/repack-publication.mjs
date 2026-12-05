@@ -11,6 +11,7 @@ import { marketplacePlanRequest } from './lib/repack-marketplace-plan.mjs';
 import { bindObjectInventory } from './lib/repack-object-inventory.mjs';
 import { validateReleaseIdentity } from './lib/repack-release-identity.mjs';
 import { validateExposurePacket, validateCustody } from './lib/repack-exposure-packet.mjs';
+import { validateExposureRows } from './lib/repack-version.mjs';
 
 const OPERATIONS = ['check', 'plan-marketplace', 'tag', 'draft', 'publish', 'marketplace', 'marketplace-reviewed', 'marketplace-recover', 'plan-versionkeeping'];
 
@@ -37,9 +38,13 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
     if (createHash('sha256').update(data).digest('hex') !== item.sha256) throw Error('evidence digest mismatch');
     return strictJson(data);
   };
-  validateReleaseIdentity(req, pin(req.reservation), pin(req.candidateRecord), pin(req.snapshotBinding));
+  const reservation = pin(req.reservation);
+  const version = validateReleaseIdentity(req, reservation, pin(req.candidateRecord), pin(req.snapshotBinding));
+  const reserved = { version, reservationSha256: req.candidate, archiveSha256: req.assetSha256, inputsSha256: reservation.binding.inputsSha256 };
   const scope = pin(req.exposureScope);
-  const validateInventory = () => validateExposurePacket(pin(req.exposurePacket), scope, req.candidate);
+  // The boundary repeats this on the same pinned bytes, so it cannot observe a
+  // new exposure; that needs a new packet, request digest, and approval.
+  const validateInventory = () => validateExposureRows(validateExposurePacket(pin(req.exposurePacket), scope, req.candidate), reserved);
   validateInventory();
   const evidence = pin(req.boundary);
   const act = operation === 'check' ? evidence?.operation : operation;

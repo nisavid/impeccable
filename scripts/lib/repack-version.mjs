@@ -43,6 +43,28 @@ export function allocateVersion(upstream, inventory, { advance = false } = {}) {
   return `${base[0]}.${base[1]}.${patch}+from.${upstream}`;
 }
 
+// Compares every exposure row with the reserved version. A row at the reserved
+// number is this release's own earlier act only when it is spelled the same,
+// carries this reservation's digest, and carries no other archive or inputs
+// digest; anything else at or above the reserved number stops the release.
+export function validateExposureRows(rows, { version, reservationSha256, archiveSha256, inputsSha256 }) {
+  if (!Array.isArray(rows)) throw new Error('Exposure rows must be an array.');
+  const reserved = numeric(version, REPACK_VERSION);
+  for (const row of rows) {
+    const exposed = numeric(row?.version, REPACK_VERSION);
+    for (const key of ['archiveSha256', 'inputsSha256', 'reservationSha256']) {
+      if (row[key] !== undefined && !/^[0-9a-f]{64}$/.test(row[key])) throw new Error('Invalid exposed identity digest.');
+    }
+    const order = compare(exposed, reserved);
+    if (order > 0) throw new Error(`Exposed version is above the reserved version: ${row.version}`);
+    if (order === 0 && (row.version !== version || row.reservationSha256 === undefined || row.reservationSha256 !== reservationSha256
+      || (row.archiveSha256 !== undefined && row.archiveSha256 !== archiveSha256)
+      || (row.inputsSha256 !== undefined && row.inputsSha256 !== inputsSha256))) {
+      throw new Error(`Conflicting exposure at the reserved version: ${row.version}`);
+    }
+  }
+}
+
 export function selectRelease(listing) {
   if (listing?.complete !== true || !Array.isArray(listing.releases)) throw new Error('A complete release enumeration is required.');
   const releases = [];

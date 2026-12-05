@@ -9,23 +9,23 @@ import * as crypto from 'node:crypto';
 
 const program = resolve('scripts/repack-publication.mjs');
 
-function exposure(dir, candidate) {
+function exposure(dir, candidate, rows = []) {
   const cutoff = '2026-11-28T00:00:00Z';
   const digest = b => crypto.createHash('sha256').update(b).digest('hex');
   const scope = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', cutoff, sources: ['private'] }));
-  const source = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', sourceId: 'private', observedAt: cutoff, rows: [] })); fs.writeFileSync(join(dir, 'source.txt'), source);
-  const packet = Buffer.from(JSON.stringify({ candidate, attempt: 'attempt-1', coordinator: 'operator', cutoff, sources: [{ id: 'private', attempt: 'attempt-1', coordinator: 'operator', observedAt: cutoff, complete: true, evidencePath: join(dir, 'source.txt'), evidenceSha256: digest(source), rows: [] }] }));
+  const source = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', sourceId: 'private', observedAt: cutoff, rows })); fs.writeFileSync(join(dir, 'source.txt'), source);
+  const packet = Buffer.from(JSON.stringify({ candidate, attempt: 'attempt-1', coordinator: 'operator', cutoff, sources: [{ id: 'private', attempt: 'attempt-1', coordinator: 'operator', observedAt: cutoff, complete: true, evidencePath: join(dir, 'source.txt'), evidenceSha256: digest(source), rows }] }));
   fs.writeFileSync(join(dir, 'scope.json'), scope); fs.writeFileSync(join(dir, 'packet.json'), packet);
   return { exposureScope: { path: join(dir, 'scope.json'), sha256: digest(scope) }, exposurePacket: { path: join(dir, 'packet.json'), sha256: digest(packet) } };
 }
 
-function identity(dir, asset, commit = 'a'.repeat(40)) {
+function identity(dir, asset, commit = 'a'.repeat(40), version = '4.10.0') {
   const digest = b => crypto.createHash('sha256').update(b).digest('hex');
   const pin = (name, value) => { const bytes = Buffer.from(JSON.stringify(value)); fs.writeFileSync(join(dir, name), bytes); return { path: join(dir, name), sha256: digest(bytes) }; };
-  const reservation = pin('reservation.json', { schema: 1, version: '4.10.0', binding: { inputsSha256: 'b'.repeat(64) } });
-  const candidate = reservation.sha256, assetSha256 = digest(asset), assetName = 'impeccable-4.10.0.zip';
-  return { candidate, commit, tag: 'repack-v4.10.0', assetName, assetSha256, reservation,
-    candidateRecord: pin('candidate.json', { version: '4.10.0', tag: 'repack-v4.10.0', reservationSha256: candidate, archive: { name: assetName, sha256: assetSha256 } }),
+  const reservation = pin('reservation.json', { schema: 1, version, binding: { inputsSha256: 'b'.repeat(64) } });
+  const candidate = reservation.sha256, assetSha256 = digest(asset), assetName = `impeccable-${version}.zip`;
+  return { candidate, commit, tag: `repack-v${version}`, assetName, assetSha256, reservation,
+    candidateRecord: pin('candidate.json', { version, tag: `repack-v${version}`, reservationSha256: candidate, archive: { name: assetName, sha256: assetSha256 } }),
     snapshotBinding: pin('snapshot.json', { candidate, reservationSha256: candidate, inputsSha256: 'b'.repeat(64), commit }) };
 }
 
@@ -33,14 +33,15 @@ const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const approved = file => ['--request-sha256', sha256(fs.readFileSync(file))];
 
 // A complete fork request for one act over a real one-commit snapshot graph.
-function actRequest(dir, operation) {
+// `rows` receives the request identity and returns the packet's exposure rows.
+function actRequest(dir, operation, { version, rows = () => [] } = {}) {
   const source = join(dir, 'snapshot');
   const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
   execFileSync('git', ['init', '-q', source]);
   fs.writeFileSync(join(source, 'file'), 'fixture'); git('add', 'file');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
   const commit = git('rev-parse', 'HEAD'), objects = git('rev-list', '--objects', '--no-object-names', commit).split('\n');
-  const asset = Buffer.from('candidate'), ident = identity(dir, asset, commit), exp = exposure(dir, ident.candidate);
+  const asset = Buffer.from('candidate'), ident = identity(dir, asset, commit, version), exp = exposure(dir, ident.candidate, rows(ident));
   const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
   const inventory = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit, objects }));
   const qualification = Buffer.from(JSON.stringify({ candidate: ident.candidate, qualified: true, snapshot: commit, archiveSha256: sha256(asset), releaseId: 123, assetId: 456 }));
@@ -223,6 +224,83 @@ test('check reports each first-release act its boundary names under that request
         fs.writeFileSync(file, JSON.stringify({ ...request, qualification: { path: join(dir, 'stale-qualification.json'), sha256: sha256(stale) } }));
         await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /qualification/);
       }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+// This release's own earlier acts: a lower version, and rows at the reserved
+// version that carry this reservation and, where present, its own digests.
+const ownRows = ident => [
+  { version: '4.9.0', archiveSha256: 'c'.repeat(64) },
+  { version: '4.10.0', reservationSha256: ident.candidate },
+  { version: '4.10.0', reservationSha256: ident.candidate, archiveSha256: ident.assetSha256, inputsSha256: 'b'.repeat(64) },
+];
+
+test('check passes exposure rows from this release\'s own earlier acts for each first-release act', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  for (const [operation, version] of [['tag'], ['draft'], ['publish'], ['marketplace'], ['draft', '4.10.1+from.4.10.0']]) {
+    const dir = mkdtempSync(join(tmpdir(), `repack-own-rows-${operation}-`));
+    try {
+      const rows = ident => version ? [{ version: '4.10.0', archiveSha256: 'c'.repeat(64) }, { version, reservationSha256: ident.candidate }] : ownRows(ident);
+      const { file } = actRequest(dir, operation, { version, rows });
+      const digest = approved(file)[1];
+      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { outcome: 'checked', operation, requestSha256: digest });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('a draft with this release\'s own exposure rows completes through a fake adapter that calls the boundary', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-own-draft-'));
+  try {
+    const { file, request } = actRequest(dir, 'draft', { rows: ownRows });
+    const confirmed = JSON.parse(fs.readFileSync(request.boundary.path, 'utf8'));
+    let draft = null, asset = null, boundaries = 0;
+    const factory = options => ({
+      async verifyBoundary() { boundaries++; const custody = options.boundary(); assert.deepEqual(custody, confirmed); return custody; },
+      async readTag() { return request.commit; },
+      async readDraft() { return draft; }, async createDraft(value) { draft = { ...value, id: 123 }; },
+      async readAssetObservation() { return asset && { releaseId: 123, assetId: 456, bytes: asset }; },
+      async readAssetIdentity() { return asset && { releaseId: 123, assetId: 456 }; },
+      async uploadAsset(_id, value) { asset = Buffer.from(value); },
+    });
+    assert.deepEqual(await runPublicationCli(['draft', file, ...approved(file)], factory), { outcome: 'draft-verified', releaseId: 123, assetId: 456 });
+    assert.ok(boundaries >= 4, `boundary called ${boundaries} times`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the boundary returns custody for a clean exposure packet', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  for (const rows of [() => [], ownRows]) {
+    const dir = mkdtempSync(join(tmpdir(), 'repack-clean-boundary-'));
+    try {
+      const { file, request } = actRequest(dir, 'tag', { rows });
+      let custody;
+      const factory = options => { custody = options.boundary(); throw Error('stopped after the boundary'); };
+      await assert.rejects(runPublicationCli(['tag', file, ...approved(file)], factory), /stopped after the boundary/);
+      assert.deepEqual(custody, JSON.parse(fs.readFileSync(request.boundary.path, 'utf8')));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('a conflicting exposure row stops a real act and its check before any adapter exists', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const conflict = /Conflicting exposure at the reserved version/, above = /Exposed version is above the reserved version/;
+  for (const [name, rows, expected, version] of [
+    ['another reservation at the same version', () => [{ version: '4.10.0', reservationSha256: 'd'.repeat(64) }], conflict],
+    ['another archive digest', ident => [{ version: '4.10.0', reservationSha256: ident.candidate, archiveSha256: 'd'.repeat(64) }], conflict],
+    ['no digest', () => [{ version: '4.10.0' }], conflict],
+    ['an equal number written differently', ident => [{ version: '4.10.1', reservationSha256: ident.candidate }], conflict, '4.10.1+from.4.10.0'],
+    ['a higher patch', () => [{ version: '4.10.1+from.4.10.0' }], above],
+    ['a newer line', () => [{ version: '4.11.0' }], above],
+    ['an unparseable version', () => [{ version: 'not-a-version' }], /Invalid stable version/],
+    ['a malformed digest', () => [{ version: '4.9.0', archiveSha256: 'd'.repeat(63) }], /Invalid exposed identity digest/],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'repack-conflict-'));
+    try {
+      const { file } = actRequest(dir, 'draft', { version, rows: ident => [...ownRows(ident).slice(0, 1), ...rows(ident)] });
+      await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], noAdapter), expected, name);
+      await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), expected, name);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
