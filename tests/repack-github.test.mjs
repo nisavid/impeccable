@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubAdapter } from '../scripts/lib/repack-github.mjs';
@@ -378,10 +378,11 @@ esac
 test('a timed-out mutation is an unknown outcome', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-timeout-'));
   try {
-    const gh = join(dir, 'gh.cjs');
-    writeFileSync(gh, `#!${process.execPath}\nsetTimeout(() => {}, 2000);\n`, { mode: 0o755 });
-    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 40, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
+    const gh = join(dir, 'gh.cjs'), marker = join(dir, 'started');
+    writeFileSync(gh, `#!/bin/sh\n: > '${marker}'\nexec sleep 2\n`, { mode: 0o755 });
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 500, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
     await assert.rejects(adapter.createDraft(), /outcome unknown/);
+    assert.ok(existsSync(marker));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
