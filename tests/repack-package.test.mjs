@@ -6,7 +6,7 @@ import { readZip } from '../scripts/lib/repack-zip.mjs';
 import { buildCandidate, verifyInputs } from '../scripts/lib/repack-package.mjs';
 import { sha256 } from '../scripts/repack.mjs';
 import { writeCandidate, validateCandidate } from '../scripts/repack.mjs';
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -100,7 +100,13 @@ if [ "$1" = hook ]; then cat; fi
     assert.equal(run('/bin/sh', ['-c', command], { env: engineEnv, input }).stdout, output('hook') + input);
 
     const wrongRoot = { ...engineEnv, PLUGIN_ROOT: path.join(root, 'missing package') };
-    const { stdout, stderr } = run('/bin/sh', ['-c', command], { env: wrongRoot, input });
+    // The guard exits without reading stdin, so a parent still writing a pipe
+    // can get EPIPE. A file offers the same event with no writer to break.
+    const eventFile = path.join(root, `${event.hook_event_name}.json`);
+    writeFileSync(eventFile, input);
+    const stdin = openSync(eventFile, 'r');
+    t.after(() => closeSync(stdin));
+    const { stdout, stderr } = run('/bin/sh', ['-c', command], { env: wrongRoot, stdio: [stdin, 'pipe', 'pipe'] });
     assert.deepEqual({ stdout, stderr }, { stdout: '', stderr: '' }, `${event.hook_event_name} with a missing plugin root`);
   }
 });

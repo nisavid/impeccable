@@ -45,7 +45,9 @@ function plantedEnvironment(root) {
     script(`template/hooks/${hook}`, 'exit 0\n');
   }
   const clean = script('evil-clean', 'tr a-z A-Z\n');
-  const gpg = script('fake-gpg', "echo '[GNUPG:] SIG_CREATED D 1 8 00 0 FAKE' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n'\n");
+  // Read the payload first, as gpg does: Git fails the signature if the signer
+  // exits while Git is still writing to it.
+  const gpg = script('fake-gpg', "cat >/dev/null\necho '[GNUPG:] SIG_CREATED D 1 8 00 0 FAKE' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n'\n");
   writeFileSync(path.join(root, 'attributes'), '* filter=evil\n');
   const global = path.join(root, 'planted-global.cfg');
   writeFileSync(global, [
@@ -228,6 +230,7 @@ test('settles whether plumbing commit creation honors signing configuration', { 
   const unfenced = args => spawnSync(GIT, [`--git-dir=${store}`, ...args], { cwd: '/', input: 'msg\n', encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: planted.global, ...identity } });
   const implicit = unfenced(['commit-tree', tree]);
   const explicit = unfenced(['commit-tree', '-S', tree]);
+  assert.equal(explicit.status, 0, explicit.stderr);
   const signed = id => /^gpgsig/m.test(fenced([`--git-dir=${store}`, 'cat-file', 'commit', id.trim()]).stdout);
   const calls = () => existsSync(planted.log) ? readFileSync(planted.log, 'utf8').split('\n').filter(line => line.startsWith('fake-gpg')).length : 0;
   // Repository configuration: plant signing in the scratch store's own config and
