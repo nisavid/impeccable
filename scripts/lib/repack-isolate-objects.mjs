@@ -16,6 +16,7 @@ export function withIsolatedObjects({ objectDirectory, commit, expectedObjects }
     git(['init', '--bare', '--template=', bare]);
     const alt = join(bare, 'objects/info/alternates');
     writeFileSync(alt, `${objects}\n`, { flag: 'wx', mode: 0o600 });
+    if (git([`--git-dir=${bare}`, 'cat-file', '-t', commit], { encoding: 'utf8' }).trim() !== 'commit') throw Error('snapshot object is not a commit');
     const pack = git([`--git-dir=${bare}`, 'pack-objects', '--stdout', '--revs'], { input: `${commit}\n`, maxBuffer: 256 * 1024 * 1024 });
     git([`--git-dir=${bare}`, 'index-pack', '--stdin'], { input: pack, maxBuffer: 1024 * 1024 });
     unlinkSync(alt);

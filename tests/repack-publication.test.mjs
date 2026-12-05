@@ -19,15 +19,37 @@ function exposure(dir, candidate) {
   return { exposureScope: { path: join(dir, 'scope.json'), sha256: digest(scope) }, exposurePacket: { path: join(dir, 'packet.json'), sha256: digest(packet) } };
 }
 
-function identity(dir, asset) {
+function identity(dir, asset, commit = 'a'.repeat(40)) {
   const digest = b => crypto.createHash('sha256').update(b).digest('hex');
   const pin = (name, value) => { const bytes = Buffer.from(JSON.stringify(value)); fs.writeFileSync(join(dir, name), bytes); return { path: join(dir, name), sha256: digest(bytes) }; };
   const reservation = pin('reservation.json', { schema: 1, version: '4.10.0', binding: { inputsSha256: 'b'.repeat(64) } });
-  const candidate = reservation.sha256, commit = 'a'.repeat(40), assetSha256 = digest(asset), assetName = 'impeccable-4.10.0.zip';
+  const candidate = reservation.sha256, assetSha256 = digest(asset), assetName = 'impeccable-4.10.0.zip';
   return { candidate, commit, tag: 'repack-v4.10.0', assetName, assetSha256, reservation,
     candidateRecord: pin('candidate.json', { version: '4.10.0', tag: 'repack-v4.10.0', reservationSha256: candidate, archive: { name: assetName, sha256: assetSha256 } }),
     snapshotBinding: pin('snapshot.json', { candidate, reservationSha256: candidate, inputsSha256: 'b'.repeat(64), commit }) };
 }
+
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const approved = file => ['--request-sha256', sha256(fs.readFileSync(file))];
+
+// A complete fork request for one act over a real one-commit snapshot graph.
+function actRequest(dir, operation) {
+  const source = join(dir, 'snapshot');
+  const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['init', '-q', source]);
+  fs.writeFileSync(join(source, 'file'), 'fixture'); git('add', 'file');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  const commit = git('rev-parse', 'HEAD'), objects = git('rev-list', '--objects', '--no-object-names', commit).split('\n');
+  const asset = Buffer.from('candidate'), ident = identity(dir, asset, commit), exp = exposure(dir, ident.candidate);
+  const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
+  const inventory = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit, objects }));
+  fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), inventory); fs.writeFileSync(join(dir, 'asset.zip'), asset);
+  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) } };
+  const file = join(dir, 'request.json'); fs.writeFileSync(file, JSON.stringify(request));
+  return { file, request };
+}
+
+const noAdapter = () => assert.fail('adapter built');
 
 test('stops before creating a tag when publication prerequisites are unavailable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'repack-publish-'));
@@ -46,20 +68,20 @@ test('stops before creating a tag when publication prerequisites are unavailable
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('refuses a complete-looking request before any provider call while disabled', () => {
+test('refuses a request that names no fork destination before any provider call', () => {
   const dir = mkdtempSync(join(tmpdir(), 'repack-request-'));
   try {
     const { writeFileSync } = fs;
     const { createHash } = crypto;
     const asset = Buffer.from('candidate');
     const ident = identity(dir, asset);
-    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
+    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'draft', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
     const digest = bytes => createHash('sha256').update(bytes).digest('hex');
     writeFileSync(join(dir, 'evidence.json'), evidence); writeFileSync(join(dir, 'asset.zip'), asset);
     const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit: 'a'.repeat(40), objects: ['a'.repeat(40)] }));
     writeFileSync(join(dir, 'objects.json'), objects);
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ ...exposure(dir, ident.candidate), ...ident, objectDirectory: dir, asset: join(dir, 'asset.zip'), assetSha256: digest(asset), boundary: { path: join(dir, 'evidence.json'), sha256: digest(evidence) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } }));
-    const result = spawnSync(process.execPath, [program, 'draft', join(dir, 'request.json')], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [program, 'draft', join(dir, 'request.json'), ...approved(join(dir, 'request.json'))], { encoding: 'utf8' });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /invalid destination/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -70,7 +92,7 @@ test('emits an existing-marketplace planner request without authorizing removals
   try {
     const request = join(dir, 'request.json');
     fs.writeFileSync(request, JSON.stringify({ remote: 'origin', snapshot: 'a'.repeat(40), taskOwned: ['a'.repeat(40)] }));
-    const result = spawnSync(process.execPath, [program, 'plan-marketplace', request], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [program, 'plan-marketplace', request, ...approved(request)], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     const plan = JSON.parse(result.stdout);
     assert.deepEqual(plan.removal_authorized_commits, []);
@@ -85,12 +107,12 @@ test('rejects an object inventory bound to a different candidate', () => {
     const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     const asset = Buffer.from('candidate');
     const ident = identity(dir, asset);
-    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
+    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'draft', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
     const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: 'different', commit: 'a'.repeat(40), objects: ['a'.repeat(40)] }));
     for (const [name, bytes] of [['evidence.json', evidence], ['asset.zip', asset], ['objects.json', objects]]) fs.writeFileSync(join(dir, name), bytes);
     const req = { ...exposure(dir, ident.candidate), ...ident, objectDirectory: dir, asset: join(dir, 'asset.zip'), assetSha256: digest(asset), boundary: { path: join(dir, 'evidence.json'), sha256: digest(evidence) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } };
     fs.writeFileSync(join(dir, 'request.json'), JSON.stringify(req));
-    const result = spawnSync(process.execPath, [program, 'draft', join(dir, 'request.json')], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [program, 'draft', join(dir, 'request.json'), ...approved(join(dir, 'request.json'))], { encoding: 'utf8' });
     assert.notEqual(result.status, 0); assert.match(result.stderr, /object inventory identity mismatch/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -102,7 +124,7 @@ test('documented bound planner input reaches disabled guard without invoking pla
     fs.writeFileSync(join(dir, 'binding.json'), binding); fs.writeFileSync(join(dir, 'planner-request.json'), '{}'); fs.writeFileSync(join(dir, 'issued.json'), '{}');
     const request = { issuedManifest: join(dir, 'issued.json'), snapshotRepository: '/fixture/snapshot', plannerRequest: join(dir, 'planner-request.json'), versionkeepingBinding: { path: join(dir, 'binding.json'), sha256: crypto.createHash('sha256').update(binding).digest('hex') } };
     fs.writeFileSync(join(dir, 'request.json'), JSON.stringify(request));
-    const result = spawnSync(process.execPath, [program, 'plan-versionkeeping', join(dir, 'request.json')], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [program, 'plan-versionkeeping', join(dir, 'request.json'), ...approved(join(dir, 'request.json'))], { encoding: 'utf8' });
     assert.notEqual(result.status, 0); assert.match(result.stderr, /Existing-ref marketplace operations disabled/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -112,7 +134,7 @@ test('rejects duplicate keys in a planner input before producing a request', () 
   try {
     const file = join(dir, 'request.json');
     fs.writeFileSync(file, `{"remote":"origin","remote":"other","snapshot":"${'a'.repeat(40)}","taskOwned":["${'a'.repeat(40)}"]}`);
-    const result = spawnSync(process.execPath, [program, 'plan-marketplace', file], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [program, 'plan-marketplace', file, ...approved(file)], { encoding: 'utf8' });
     assert.notEqual(result.status, 0); assert.match(result.stderr, /duplicate JSON key/); assert.equal(result.stdout, '');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -123,7 +145,7 @@ test('CLI passes pinned objects through the GitHub adapter to an offline tag tra
   try {
     const asset = Buffer.from('candidate'), ident = identity(dir, asset), digest = b => crypto.createHash('sha256').update(b).digest('hex');
     const exp = exposure(dir, ident.candidate);
-    const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
+    const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'tag', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
     const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit: ident.commit, objects: [ident.commit] }));
     fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), objects); fs.writeFileSync(join(dir, 'asset.zip'), asset);
     const req = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', expectedObjects: ['f'.repeat(40)], objectDirectory: dir, asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: digest(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } };
@@ -139,8 +161,49 @@ test('CLI passes pinned objects through the GitHub adapter to an offline tag tra
         assert.notDeepEqual(options.request.expectedObjects, req.expectedObjects);
         return githubAdapter({ ...options, ghExecutable: gh, tagPush: ({ commit, expectedObjects }) => { assert.deepEqual(expectedObjects, [req.commit]); fs.writeFileSync(state, commit); } });
       };
-      const result = await runPublicationCli(['tag', file], factory);
+      const result = await runPublicationCli(['tag', file, ...approved(file)], factory);
       assert.equal(result.outcome, 'tag-verified'); assert.equal(fs.readFileSync(state, 'utf8'), req.commit); assert.equal(calls, 1);
     } finally { rmSync(fakeDir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('refuses request bytes that differ from the approved digest before reading evidence', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-digest-'));
+  try {
+    const { file } = actRequest(dir, 'tag');
+    const approvedDigest = approved(file);
+    await assert.rejects(runPublicationCli(['tag', file], noAdapter), /Usage:.*--request-sha256/);
+    await assert.rejects(runPublicationCli(['tag', file, '--request-sha256', 'A'.repeat(64)], noAdapter), /Usage:/);
+    fs.appendFileSync(file, ' ');
+    await assert.rejects(runPublicationCli(['tag', file, ...approvedDigest], noAdapter), /request digest mismatch/);
+    await assert.rejects(runPublicationCli(['check', file, ...approvedDigest], noAdapter), /request digest mismatch/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('refuses a boundary record confirmed for a different operation', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-operation-'));
+  try {
+    const { file } = actRequest(dir, 'draft');
+    await assert.rejects(runPublicationCli(['tag', file, ...approved(file)], noAdapter), /custody confirmation mismatch/);
+    await assert.rejects(runPublicationCli(['publish', file, ...approved(file)], noAdapter), /custody confirmation mismatch/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('check runs the local validations of the named operation and builds no adapter', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-check-op-'));
+  try {
+    const { file, request } = actRequest(dir, 'tag');
+    const digest = approved(file)[1];
+    assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { outcome: 'checked', operation: 'tag', requestSha256: digest });
+    const { remote: _remote, ...noDestination } = request;
+    fs.writeFileSync(file, JSON.stringify(noDestination));
+    await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /invalid destination/);
+    const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: request.candidate, commit: request.commit, objects: [request.commit] }));
+    fs.writeFileSync(join(dir, 'partial-objects.json'), objects);
+    fs.writeFileSync(file, JSON.stringify({ ...request, objectInventory: { path: join(dir, 'partial-objects.json'), sha256: sha256(objects) } }));
+    await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /object count mismatch|inventory mismatch/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

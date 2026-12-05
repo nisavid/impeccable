@@ -4,19 +4,27 @@ import { readBounded } from './lib/repack-bounded-file.mjs';
 import { createHash } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { githubAdapter } from './lib/repack-github.mjs';
+import { githubAdapter, validateReleaseTarget } from './lib/repack-github.mjs';
 import { dispatchFirstRelease } from './lib/repack-first-release-dispatch.mjs';
+import { withIsolatedObjects } from './lib/repack-isolate-objects.mjs';
 import { marketplacePlanRequest } from './lib/repack-marketplace-plan.mjs';
 import { bindObjectInventory } from './lib/repack-object-inventory.mjs';
 import { validateReleaseIdentity } from './lib/repack-release-identity.mjs';
 import { validateExposurePacket, validateCustody } from './lib/repack-exposure-packet.mjs';
 
+const OPERATIONS = ['check', 'plan-marketplace', 'tag', 'draft', 'publish', 'marketplace', 'marketplace-reviewed', 'marketplace-recover', 'plan-versionkeeping'];
+
 // The operator establishes the coordinator and inventory outside this command.
 // Hash-pinned records provide traceability, not proof of their assertions.
+// The request bytes must match the separately retained approved digest, and
+// the boundary must name the act. `check` runs the local validations of the
+// act its boundary names and returns before any provider adapter exists.
 export async function runPublicationCli(args, adapterFactory = githubAdapter) {
-  const [operation, input] = args;
-  if (args.length !== 2 || !['plan-marketplace', 'tag', 'draft', 'publish', 'marketplace', 'marketplace-reviewed', 'marketplace-recover', 'plan-versionkeeping'].includes(operation)) throw Error('Usage: repack-publication.mjs <plan-marketplace|tag|draft|publish|marketplace|marketplace-reviewed|marketplace-recover|plan-versionkeeping> <request.json>');
+  const [operation, input, flag, approvedSha256] = args;
+  if (args.length !== 4 || !OPERATIONS.includes(operation) || flag !== '--request-sha256' || !/^[a-f0-9]{64}$/.test(approvedSha256)) throw Error(`Usage: repack-publication.mjs <${OPERATIONS.join('|')}> <request.json> --request-sha256 <hex>`);
   const requestBytes = readBounded(input, 1024 * 1024);
+  const requestSha256 = createHash('sha256').update(requestBytes).digest('hex');
+  if (requestSha256 !== approvedSha256) throw Error('request digest mismatch');
   const req = strictJson(requestBytes);
   if (operation === 'plan-marketplace') {
     return marketplacePlanRequest(req);
@@ -34,15 +42,21 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   const validateInventory = () => validateExposurePacket(pin(req.exposurePacket), scope, req.candidate);
   validateInventory();
   const evidence = pin(req.boundary);
-  validateCustody(evidence, scope, pin(req.exposurePacket), { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate);
+  const act = operation === 'check' ? evidence?.operation : operation;
+  validateCustody(evidence, scope, pin(req.exposurePacket), { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act);
   const bytes = readBounded(req.asset, 256 * 1024 * 1024);
   if (!/^[a-f0-9]{64}$/.test(req.assetSha256) || createHash('sha256').update(bytes).digest('hex') !== req.assetSha256) throw Error('asset digest mismatch');
-  const needsObjects = ['tag', 'draft', 'marketplace', 'marketplace-reviewed'].includes(operation);
-  const boundRequest = bindObjectInventory(operation, req, needsObjects ? pin(req.objectInventory) : undefined);
-  const qualification = ['tag', 'draft'].includes(operation) ? null : pin(req.qualification);
+  const needsObjects = ['tag', 'draft', 'marketplace', 'marketplace-reviewed'].includes(act);
+  const boundRequest = bindObjectInventory(act, req, needsObjects ? pin(req.objectInventory) : undefined);
+  const qualification = ['tag', 'draft'].includes(act) ? null : pin(req.qualification);
   if (qualification && (qualification.candidate !== req.candidate || qualification.qualified !== true || qualification.snapshot !== req.commit || qualification.archiveSha256 !== req.assetSha256)) throw Error('qualification evidence unavailable');
-  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); return validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate); }, qualification: () => { const current = pin(req.qualification); if (current.candidate !== req.candidate || current.qualified !== true || current.snapshot !== req.commit || current.archiveSha256 !== req.assetSha256) throw Error('qualification evidence unavailable'); return current; } });
-  const result = await dispatchFirstRelease({ operation, request: boundRequest, bytes, adapter });
+  validateReleaseTarget({ repository: req.repository, remote: req.remote, request: boundRequest });
+  if (operation === 'check') {
+    if (needsObjects) withIsolatedObjects({ objectDirectory: boundRequest.objectDirectory, commit: req.commit, expectedObjects: boundRequest.expectedObjects }, () => {});
+    return { outcome: 'checked', operation: act, requestSha256 };
+  }
+  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); return validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); }, qualification: () => { const current = pin(req.qualification); if (current.candidate !== req.candidate || current.qualified !== true || current.snapshot !== req.commit || current.archiveSha256 !== req.assetSha256) throw Error('qualification evidence unavailable'); return current; } });
+  const result = await dispatchFirstRelease({ operation: act, request: boundRequest, bytes, adapter });
   return result;
 }
 

@@ -8,11 +8,15 @@ import { verifyTagProvider } from './repack-tag-provider.mjs';
 import { withIsolatedObjects } from './repack-isolate-objects.mjs';
 import { pushTag } from './repack-tag-transport.mjs';
 
+export function validateReleaseTarget({ repository, remote, request }) {
+  if (repository !== 'nisavid/impeccable' || remote !== `https://github.com/${repository}.git`) throw Error('invalid destination');
+  if (!request || typeof request.assetName !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._+\-]*$/.test(request.assetName) || typeof request.tag !== 'string' || !/^repack-v[0-9A-Za-z.+-]+$/.test(request.tag)) throw Error('invalid release identity');
+}
+
 // The caller must establish the single-coordinator and fresh-inventory
 // preconditions outside GitHub. This adapter does not establish either.
 export function githubAdapter({ repository, remote, request, boundary, qualification, tagPush = pushTag, verifyProvider, ghExecutable = '/usr/bin/gh', environment, timeoutMs = 30000 }) {
-  if (repository !== 'nisavid/impeccable' || remote !== `https://github.com/${repository}.git`) throw Error('invalid destination');
-  if (!request || typeof request.assetName !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._+\-]*$/.test(request.assetName) || typeof request.tag !== 'string' || !/^repack-v[0-9A-Za-z.+-]+$/.test(request.tag)) throw Error('invalid release identity');
+  validateReleaseTarget({ repository, remote, request });
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('invalid provider timeout');
   const checkGh = bindHostExecutable(ghExecutable);
   const provider = verifyProvider ?? (() => verifyTagProvider(execFileSync, ghExecutable, checkGh));
@@ -28,13 +32,25 @@ export function githubAdapter({ repository, remote, request, boundary, qualifica
   };
   const api = (path, args = [], options = {}) => run(ghExecutable, ['api', path, ...args], options);
   const path = suffix => `repos/${repository}/${suffix}`;
+  // GitHub documents get-by-tag and get-by-ID as returning published releases,
+  // so drafts are found by reading every page of the release list through an
+  // empty terminal page. Absence is that complete listing without the tag; any
+  // provider error, a 404 for the list included, stops.
   const release = () => {
-    try { return strictJson(api(path(`releases/tags/${encodeURIComponent(request.tag)}`))); }
-    catch (e) {
-      // Only a positively observed HTTP 404 is absence. Network/auth failures stop.
-      if (/\(HTTP 404\)/.test(String(e.stderr))) return null;
-      throw e;
+    const matches = [];
+    let terminal = false;
+    for (let page = 1; page <= 100; page++) {
+      const rows = strictJson(api(path(`releases?per_page=100&page=${page}`)));
+      if (!Array.isArray(rows)) throw Error('release page invalid');
+      if (!rows.length) { terminal = true; break; }
+      if (rows.some(row => typeof row?.tag_name !== 'string')) throw Error('release listing invalid');
+      matches.push(...rows.filter(row => row.tag_name === request.tag));
     }
+    if (!terminal) throw Error('release pagination incomplete');
+    if (matches.length > 1) throw Error('ambiguous release tag');
+    const row = matches[0] ?? null;
+    if (row && (!Number.isSafeInteger(row.id) || row.id < 1)) throw Error('release identity unavailable');
+    return row;
   };
   const asset = () => {
     const row = release();

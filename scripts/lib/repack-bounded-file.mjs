@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 
-// No FIFO/device/symlink reads and no allocation above the declared limit.
+// Regular files only (no FIFO or device reads) and no allocation above the
+// declared limit. O_NOFOLLOW refuses a symlink only as the final path
+// component; symlinked parent directories are still followed.
 export function readBounded(path, limit, { afterStat = () => {} } = {}) {
   if (typeof path !== 'string' || !Number.isSafeInteger(limit) || limit < 1) throw Error('invalid bounded read');
   let fd;

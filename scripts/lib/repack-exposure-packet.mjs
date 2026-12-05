@@ -29,9 +29,10 @@ export function validateExposurePacket(packet, scope, candidate, readEvidence = 
   return packet.sources.flatMap(source => source.rows);
 }
 
-export function validateCustody(custody, scope, packet, pins, candidate, now = Date.now()) {
+// The confirmation names the one first-release act it was issued for.
+export function validateCustody(custody, scope, packet, pins, candidate, operation, now = Date.now()) {
   const cutoff = utc(scope?.cutoff, now), confirmed = utc(custody?.confirmedAt, now);
   const observations = Array.isArray(packet?.sources) ? packet.sources.map(source => utc(source?.observedAt, now)) : [];
-  if (!observations.length || observations.some(value => !Number.isFinite(value)) || !Number.isFinite(cutoff) || !Number.isFinite(confirmed) || confirmed < Math.max(cutoff, ...observations) || custody?.candidate !== candidate || custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.attempt !== scope.attempt || custody?.coordinator !== scope.coordinator || packet?.attempt !== scope.attempt || packet?.coordinator !== scope.coordinator || custody?.cutoff !== scope.cutoff || custody?.scopeSha256 !== pins.scopeSha256 || custody?.packetSha256 !== pins.packetSha256 || !/^[a-f0-9]{64}$/.test(pins.scopeSha256) || !/^[a-f0-9]{64}$/.test(pins.packetSha256)) throw Error('custody confirmation mismatch');
+  if (!['tag', 'draft', 'publish', 'marketplace'].includes(operation) || custody?.operation !== operation || !observations.length || observations.some(value => !Number.isFinite(value)) || !Number.isFinite(cutoff) || !Number.isFinite(confirmed) || confirmed < Math.max(cutoff, ...observations) || custody?.candidate !== candidate || custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.attempt !== scope.attempt || custody?.coordinator !== scope.coordinator || packet?.attempt !== scope.attempt || packet?.coordinator !== scope.coordinator || custody?.cutoff !== scope.cutoff || custody?.scopeSha256 !== pins.scopeSha256 || custody?.packetSha256 !== pins.packetSha256 || !/^[a-f0-9]{64}$/.test(pins.scopeSha256) || !/^[a-f0-9]{64}$/.test(pins.packetSha256)) throw Error('custody confirmation mismatch');
   return custody;
 }

@@ -20,6 +20,7 @@ export async function gate3(adapter, request, bytes, { createTag = true } = {}) 
   const checkBoundary = async () => {
     const state = await adapter.verifyBoundary(request);
     if (state?.custody !== 'held' || state?.inventory !== 'complete' || state?.candidate !== request.candidate) throw Error('release boundary unavailable');
+    return state;
   };
   await checkBoundary();
   let tag = await adapter.readTag(request.tag);
@@ -34,7 +35,7 @@ export async function gate3(adapter, request, bytes, { createTag = true } = {}) 
     await checkBoundary();
     await adapter.createDraft({ tag: request.tag, draft: true, prerelease: false });
     draft = await adapter.readDraft(request.tag);
-  }
+  } else if ((await checkBoundary()).attemptSettled !== true) throw Error('custody or prior attempt not settled');
   if (!Number.isSafeInteger(draft?.id) || draft?.tag !== request.tag || draft?.draft !== true || draft?.prerelease !== false) throw Error('draft conflict or failed readback');
   let asset = await adapter.readAssetObservation(request.assetName);
   if (asset === null) {

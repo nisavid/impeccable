@@ -31,18 +31,19 @@ test('rejects source packets mixed across coordinators or attempts', () => {
 test('requires a fresh custody confirmation binding exact scope and packet', async () => {
   const { validateCustody } = await import('../scripts/lib/repack-exposure-packet.mjs');
   const pins = { scopeSha256: 'b'.repeat(64), packetSha256: 'c'.repeat(64) };
-  const custody = { candidate: 'candidate', custody: 'held', inventory: 'complete', attempt: scope.attempt, coordinator: scope.coordinator, cutoff, confirmedAt: '2026-11-28T12:01:00Z', ...pins };
-  assert.equal(validateCustody(custody, scope, packet(), pins, 'candidate'), custody);
-  for (const bad of [{ confirmedAt: '2026-11-28T11:59:00Z' }, { confirmedAt: 'bad' }, { packetSha256: 'd'.repeat(64) }]) assert.throws(() => validateCustody({ ...custody, ...bad }, scope, packet(), pins, 'candidate'), /confirmation mismatch/);
+  const custody = { candidate: 'candidate', operation: 'draft', custody: 'held', inventory: 'complete', attempt: scope.attempt, coordinator: scope.coordinator, cutoff, confirmedAt: '2026-11-28T12:01:00Z', ...pins };
+  assert.equal(validateCustody(custody, scope, packet(), pins, 'candidate', 'draft'), custody);
+  for (const bad of [{ confirmedAt: '2026-11-28T11:59:00Z' }, { confirmedAt: 'bad' }, { packetSha256: 'd'.repeat(64) }, { operation: 'tag' }, { operation: undefined }]) assert.throws(() => validateCustody({ ...custody, ...bad }, scope, packet(), pins, 'candidate', 'draft'), /confirmation mismatch/);
+  for (const operation of [undefined, 'check', 'plan-marketplace']) assert.throws(() => validateCustody({ ...custody, operation }, scope, packet(), pins, 'candidate', operation), /confirmation mismatch/);
 });
 
 test('custody confirmation follows the newest source observation', async () => {
   const { validateCustody } = await import('../scripts/lib/repack-exposure-packet.mjs');
   const pins = { scopeSha256: 'b'.repeat(64), packetSha256: 'c'.repeat(64) };
-  const custody = { candidate: 'candidate', custody: 'held', inventory: 'complete', attempt: scope.attempt, coordinator: scope.coordinator, cutoff, confirmedAt: '2026-11-28T12:00:30Z', ...pins };
-  assert.throws(() => validateCustody(custody, scope, packet(), pins, 'candidate'), /confirmation mismatch/);
-  assert.equal(validateCustody({ ...custody, confirmedAt: '2026-11-28T12:01:00Z' }, scope, packet(), pins, 'candidate').custody, 'held');
-  assert.equal(validateCustody({ ...custody, confirmedAt: '2026-11-28T12:02:00Z' }, scope, packet(), pins, 'candidate').custody, 'held');
+  const custody = { candidate: 'candidate', operation: 'tag', custody: 'held', inventory: 'complete', attempt: scope.attempt, coordinator: scope.coordinator, cutoff, confirmedAt: '2026-11-28T12:00:30Z', ...pins };
+  assert.throws(() => validateCustody(custody, scope, packet(), pins, 'candidate', 'tag'), /confirmation mismatch/);
+  assert.equal(validateCustody({ ...custody, confirmedAt: '2026-11-28T12:01:00Z' }, scope, packet(), pins, 'candidate', 'tag').custody, 'held');
+  assert.equal(validateCustody({ ...custody, confirmedAt: '2026-11-28T12:02:00Z' }, scope, packet(), pins, 'candidate', 'tag').custody, 'held');
 });
 
 test('rejects noncanonical and future observations with one-minute skew allowance', () => {
