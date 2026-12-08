@@ -2,7 +2,8 @@ const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const REPACK_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+from\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))?$/;
 
 // An unparseable value can be a private service-assigned version, so an error
-// message carries only its first characters.
+// message carries at most its first 24 characters. This bounds length only: a
+// shorter value still appears whole.
 const SHOWN_VERSION_LENGTH = 24;
 function shown(version) {
   const text = String(version);
