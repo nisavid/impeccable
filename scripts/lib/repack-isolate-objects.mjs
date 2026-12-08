@@ -11,7 +11,12 @@ export function withIsolatedObjects({ objectDirectory, commit, expectedObjects }
   if (/[\r\n]/.test(objects)) throw Error('invalid object directory');
   const root = mkdtempSync(join(tmpdir(), 'repack-objects-')), bare = join(root, 'snapshot.git');
   const env = { PATH: '/usr/bin:/bin', HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' };
-  const git = (args, opts = {}) => execFileSync('/usr/bin/git', args, { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'], ...opts });
+  // Git's own message carries local paths and stderr; report only the
+  // subcommand, which is always a literal in this module.
+  const git = (args, opts = {}) => {
+    try { return execFileSync('/usr/bin/git', args, { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'], ...opts }); }
+    catch { throw Error(`local Git ${args.find(arg => !arg.startsWith('-'))} failed`); }
+  };
   try {
     git(['init', '--bare', '--template=', bare]);
     const alt = join(bare, 'objects/info/alternates');

@@ -10,7 +10,7 @@ import { withIsolatedObjects } from './lib/repack-isolate-objects.mjs';
 import { marketplacePlanRequest } from './lib/repack-marketplace-plan.mjs';
 import { bindObjectInventory } from './lib/repack-object-inventory.mjs';
 import { validateReleaseIdentity } from './lib/repack-release-identity.mjs';
-import { validateExposurePacket, validateCustody } from './lib/repack-exposure-packet.mjs';
+import { evidenceExpiry, requireFreshEvidence, validateExposurePacket, validateCustody } from './lib/repack-exposure-packet.mjs';
 import { validateExposureRows } from './lib/repack-version.mjs';
 
 const OPERATIONS = ['check', 'plan-marketplace', 'tag', 'draft', 'publish', 'marketplace', 'marketplace-reviewed', 'marketplace-recover', 'plan-versionkeeping'];
@@ -48,7 +48,11 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   validateInventory();
   const evidence = pin(req.boundary);
   const act = operation === 'check' ? evidence?.operation : operation;
-  validateCustody(evidence, scope, pin(req.exposurePacket), { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act);
+  const observed = pin(req.exposurePacket);
+  validateCustody(evidence, scope, observed, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act);
+  // Every act, and the boundary around each write, refuses expired evidence.
+  // `check` reports the expiry instead, so it can audit retained evidence.
+  const expiresAt = operation === 'check' ? evidenceExpiry(observed, evidence) : requireFreshEvidence(observed, evidence);
   const bytes = readBounded(req.asset, 256 * 1024 * 1024);
   if (!/^[a-f0-9]{64}$/.test(req.assetSha256) || createHash('sha256').update(bytes).digest('hex') !== req.assetSha256) throw Error('asset digest mismatch');
   const needsObjects = ['tag', 'draft', 'marketplace', 'marketplace-reviewed'].includes(act);
@@ -59,8 +63,8 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   // The tag transport and the marketplace preflight isolate the objects
   // themselves; draft has no later isolation, so it runs check's here.
   if (needsObjects && (operation === 'check' || act === 'draft')) withIsolatedObjects({ objectDirectory: boundRequest.objectDirectory, commit: req.commit, expectedObjects: boundRequest.expectedObjects }, () => {});
-  if (operation === 'check') return { outcome: 'checked', operation: act, requestSha256 };
-  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); return validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); }, qualification: () => { const current = pin(req.qualification); if (!qualifies(current)) throw Error('qualification evidence unavailable'); return current; } });
+  if (operation === 'check') return { outcome: 'checked', operation: act, requestSha256, evidenceExpiresAt: new Date(expiresAt).toISOString().replace('.000Z', 'Z'), evidenceFresh: Date.now() <= expiresAt };
+  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); const confirmed = validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); requireFreshEvidence(packet, custody); return confirmed; }, qualification: () => { const current = pin(req.qualification); if (!qualifies(current)) throw Error('qualification evidence unavailable'); return current; } });
   const result = await dispatchFirstRelease({ operation: act, request: boundRequest, bytes, adapter });
   return result;
 }
