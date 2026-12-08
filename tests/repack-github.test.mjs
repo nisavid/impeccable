@@ -14,8 +14,16 @@ const draftListing = (row = '{"id":123,"tag_name":"repack-v4.10.0","draft":true,
  *'/releases?per_page=100&page=2') printf '[]' ;;
 `;
 
+// The adapter binds its gh executable even where a test sends no request, so
+// these tests use a fixture that answers nothing instead of the host's gh.
+function silentGh() {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-silent-gh-')), gh = join(dir, 'gh.cjs');
+  writeFileSync(gh, '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+  return { gh, remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
 test('checks the candidate catalog and plugin tree against pinned Git objects', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'repack-catalog-')); const before = process.cwd();
+  const root = mkdtempSync(join(tmpdir(), 'repack-catalog-')); const before = process.cwd(); const fixture = silentGh();
   try {
     execFileSync('git', ['init', '-q', root]);
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
@@ -26,7 +34,7 @@ test('checks the candidate catalog and plugin tree against pinned Git objects', 
     const target = git('rev-parse', 'HEAD');
     const request = { objectDirectory: join(root, '.git/objects'), expectedObjects: git('rev-list', '--objects', '--no-object-names', target).split('\n'), snapshotRepository: root, tag: 'repack-v4.10.0', assetName: 'asset.zip', catalogBlob: git('rev-parse', 'HEAD:.claude-plugin/marketplace.json'), pluginTree: git('rev-parse', 'HEAD:plugins/impeccable') };
     process.chdir(root);
-    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', request });
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request });
     assert.equal(await adapter.verifyMarketplaceCandidate(target), true);
     process.chdir(before);
     git('checkout', '--orphan', 'replacement');
@@ -38,7 +46,7 @@ test('checks the candidate catalog and plugin tree against pinned Git objects', 
     assert.equal(await adapter.verifyMarketplaceCandidate(target), true);
     request.pluginTree = 'a'.repeat(40);
     assert.equal(await adapter.verifyMarketplaceCandidate(target), false);
-  } finally { process.chdir(before); rmSync(root, { recursive: true, force: true }); }
+  } finally { process.chdir(before); rmSync(root, { recursive: true, force: true }); fixture.remove(); }
 });
 
 test('rejects a remote that does not match the release repository', () => {
@@ -94,12 +102,25 @@ esac
 
 // gh api's documented request rules: -f sends a string, -F converts true,
 // false, null and integers to JSON, and any field turns the default GET into
-// POST unless --method overrides it.
-const GH_FAKE_FIELDS = `const fields={}; let method=null;
-for(let i=2;i<a.length;i++){ const f=a[i]; if(f==='--method'||f==='-X'){method=a[++i];continue;} if(f==='-H'||f==='--input'){i++;continue;}
- if(['-f','--raw-field','-F','--field'].includes(f)){ const kv=a[++i], k=kv.slice(0,kv.indexOf('=')), v=kv.slice(kv.indexOf('=')+1); if(f==='-F'||f==='--field'){ if(v.startsWith('@')) process.exit(9); fields[k]=v==='true'?true:v==='false'?false:v==='null'?null:/^-?\\d+$/.test(v)?Number(v):v; } else fields[k]=v; } }
-method=method||(Object.keys(fields).length?'POST':'GET');`;
-const method = args => args.includes('--method') ? args[args.indexOf('--method') + 1] : args.some(x => ['-f', '-F', '--field', '--raw-field'].includes(x)) ? 'POST' : 'GET';
+// POST unless --method or -X overrides it. The fake gh and the tests' write
+// log both use this one parser; its source is embedded in the fake.
+function ghRequest(a) {
+  const fields = {}; let method = null;
+  for (let i = 2; i < a.length; i++) {
+    const f = a[i];
+    if (f === '--method' || f === '-X') { method = a[++i]; continue; }
+    if (f === '-H' || f === '--input') { i++; continue; }
+    if (['-f', '--raw-field', '-F', '--field'].includes(f)) {
+      const kv = a[++i], k = kv.slice(0, kv.indexOf('=')), v = kv.slice(kv.indexOf('=') + 1);
+      if (f === '-F' || f === '--field') {
+        if (v.startsWith('@')) throw Error('fixture does not read field files');
+        fields[k] = v === 'true' ? true : v === 'false' ? false : v === 'null' ? null : /^-?\d+$/.test(v) ? Number(v) : v;
+      } else fields[k] = v;
+    }
+  }
+  return { fields, method: method || (Object.keys(fields).length ? 'POST' : 'GET') };
+}
+const method = args => ghRequest(args).method;
 
 // Follows GitHub's documented release and ref endpoints. Get-by-tag returns
 // only a published release, so drafts are visible only through the paginated
@@ -117,7 +138,8 @@ function releaseProvider(dir, { releases = [], tag = null, assets = {} } = {}) {
   writeFileSync(gh, `#!${process.execPath}
 const fs=require('fs'), path=require('path'), a=process.argv.slice(2), d=${JSON.stringify(dir)}, p=a[1];
 fs.appendFileSync(path.join(d,'calls'), JSON.stringify(a)+'\\n');
-${GH_FAKE_FIELDS}
+${ghRequest.toString()}
+const {fields, method}=ghRequest(a);
 const file=path.join(d,'releases.json'), rows=()=>JSON.parse(fs.readFileSync(file,'utf8')), save=all=>fs.writeFileSync(file,JSON.stringify(all)), asset=id=>path.join(d,'asset-'+id);
 const refsFile=path.join(d,'refs.json'), refs=()=>JSON.parse(fs.readFileSync(refsFile,'utf8'));
 const out=v=>process.stdout.write(typeof v==='string'||Buffer.isBuffer(v)?v:JSON.stringify(v)), fail=(code,msg)=>{console.error('gh: '+msg+' (HTTP '+code+')');process.exit(1);}, missing=()=>fail(404,'Not Found');
@@ -139,7 +161,8 @@ else if(byId) { const all=rows(), i=all.findIndex(r=>String(r.id)===byId[1]); if
   else process.exit(7); }
 else process.exit(7);
 `, { mode: 0o755 });
-  const calls = () => { try { return readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
+  // A missing log means the fake never ran, so an empty write list would prove nothing.
+  const calls = () => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   const writes = () => calls().filter(args => method(args) !== 'GET');
   const state = () => JSON.parse(readFileSync(join(dir, 'releases.json'), 'utf8'));
   return { gh, writes, state };
@@ -160,7 +183,12 @@ test('draft creates one release found through the list, and a settled rerun writ
     const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40) }); let settled = false;
     assert.deepEqual(await draftRun(dir, gh, () => settled), { outcome: 'draft-verified', releaseId: 123, assetId: 456 });
     assert.deepEqual(writes().filter(args => args[1].endsWith('/releases')), [['api', 'repos/nisavid/impeccable/releases', '--method', 'POST', '-f', 'tag_name=repack-v4.10.0', '-f', 'name=repack-v4.10.0', '-F', 'draft=true', '-F', 'prerelease=false']]);
-    assert.equal(writes().filter(args => args[1].startsWith('https://uploads.github.com/')).length, 1);
+    const uploads = writes().filter(args => args[1].startsWith('https://uploads.github.com/'));
+    assert.equal(uploads.length, 1);
+    const [upload] = uploads, input = upload[upload.indexOf('--input') + 1];
+    assert.match(input, /\/repack-upload-[^/]+\/asset\.zip$/);
+    assert.equal(existsSync(input), false, 'the upload file is removed');
+    assert.deepEqual(upload, ['api', 'https://uploads.github.com/repos/nisavid/impeccable/releases/123/assets?name=asset.zip', '--method', 'POST', '-H', 'Content-Type: application/octet-stream', '--input', input]);
     assert.equal(writes().length, 2);
     assert.deepEqual(state().map(({ id, draft, prerelease }) => ({ id, draft, prerelease })), [{ id: 123, draft: true, prerelease: false }]);
     settled = true;
@@ -249,14 +277,14 @@ test('publishRelease refuses another ID or a published release before writing', 
 test('marketplace creates only refs/heads/marketplace at the given target, once', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-marketplace-'));
   try {
-    const { gh, writes } = releaseProvider(dir); const target = 'b'.repeat(40);
+    const { gh, writes } = releaseProvider(dir); const target = '0f1e2d3c4b5a69788796a5b4c3d2e1f00a1b2c3d';
     const adapter = providerAdapter(gh);
     assert.equal(await adapter.readMarketplace(), null);
     await adapter.advanceMarketplace(null, target);
     assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/git/refs', '--method', 'POST', '-f', 'ref=refs/heads/marketplace', '-f', `sha=${target}`]]);
     assert.equal(await adapter.readMarketplace(), target);
     await assert.rejects(adapter.advanceMarketplace(null, target), /outcome unknown/);
-    await assert.rejects(adapter.advanceMarketplace(target, 'c'.repeat(40)), /exact-lease route/);
+    await assert.rejects(adapter.advanceMarketplace(target, 'd3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a'), /exact-lease route/);
     assert.equal(writes().length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -333,15 +361,17 @@ else if(p.endsWith('/releases/assets/456')) process.stdout.write('candidate'); e
 
 test('rejects wrong repository and provider before a release mutation', async () => {
   assert.throws(() => githubAdapter({ repository: 'other/repo', remote: 'https://github.com/other/repo.git', request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } }), /destination/);
-  let providers = 0;
-  const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' }, verifyProvider: () => { providers++; throw Error('wrong principal'); }, ghExecutable: '/usr/bin/gh' });
-  await assert.rejects(adapter.createDraft(), /wrong principal/);
-  assert.equal(providers, 1);
+  let providers = 0; const fixture = silentGh();
+  try {
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' }, verifyProvider: () => { providers++; throw Error('wrong principal'); }, ghExecutable: fixture.gh });
+    await assert.rejects(adapter.createDraft(), /wrong principal/);
+    assert.equal(providers, 1);
+  } finally { fixture.remove(); }
 });
 
 test('marketplace preflight uses only the object inventory bound by the wrapper', async () => {
   const { bindObjectInventory } = await import('../scripts/lib/repack-object-inventory.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'repack-bound-preflight-'));
+  const root = mkdtempSync(join(tmpdir(), 'repack-bound-preflight-')); const fixture = silentGh();
   try {
     execFileSync('git', ['init', '-q', root]);
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
@@ -353,13 +383,13 @@ test('marketplace preflight uses only the object inventory bound by the wrapper'
     const raw = { candidate: 'candidate', commit, objectDirectory: join(root, '.git/objects'), expectedObjects: ['f'.repeat(40)], tag: 'repack-v4.10.0', assetName: 'asset.zip', catalogBlob: git('rev-parse', 'HEAD:.claude-plugin/marketplace.json'), pluginTree: git('rev-parse', 'HEAD:plugins/impeccable') };
     for (const operation of ['marketplace', 'marketplace-reviewed']) {
       const request = bindObjectInventory(operation, raw, { schema: 1, candidate: raw.candidate, commit, objects });
-      const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', request });
+      const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request });
       assert.equal(await adapter.verifyMarketplaceCandidate(commit), true);
       const bad = bindObjectInventory(operation, raw, { schema: 1, candidate: raw.candidate, commit, objects: [commit] });
-      const rejected = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', request: bad });
+      const rejected = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request: bad });
       await assert.rejects(rejected.verifyMarketplaceCandidate(commit), /object count mismatch|inventory mismatch/);
     }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); fixture.remove(); }
 });
 
 test('an upload bound to a deleted release ID never targets the replacement', async () => {
@@ -396,15 +426,16 @@ test('a timed-out mutation is an unknown outcome', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-timeout-'));
   try {
     const gh = join(dir, 'gh.cjs'), marker = join(dir, 'started');
-    writeFileSync(gh, `#!/bin/sh\n: > '${marker}'\nexec sleep 2\n`, { mode: 0o755 });
-    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 500, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
+    // The fake starts well inside the deadline and outlives it many times over.
+    writeFileSync(gh, `#!/bin/sh\n: > '${marker}'\nexec sleep 60\n`, { mode: 0o755 });
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 3000, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
     await assert.rejects(adapter.createDraft(), /outcome unknown/);
     assert.ok(existsSync(marker));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('marketplace preflight rejects wrong Claude catalog identity, version, or source', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'repack-claude-schema-'));
+  const root = mkdtempSync(join(tmpdir(), 'repack-claude-schema-')); const fixture = silentGh();
   try {
     execFileSync('git', ['init', '-q', root]);
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
@@ -417,10 +448,10 @@ test('marketplace preflight rejects wrong Claude catalog identity, version, or s
       git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', `fixture ${i}`);
       const commit = git('rev-parse', 'HEAD');
       const request = { objectDirectory: join(root, '.git/objects'), expectedObjects: git('rev-list', '--objects', '--no-object-names', commit).split('\n'), tag: 'repack-v4.10.0', assetName: 'asset.zip', catalogBlob: git('rev-parse', 'HEAD:.claude-plugin/marketplace.json'), pluginTree: git('rev-parse', 'HEAD:plugins/impeccable') };
-      const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', request });
+      const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request });
       assert.equal(await adapter.verifyMarketplaceCandidate(commit), i === 0);
     }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); fixture.remove(); }
 });
 
 test('marketplace preflight requires a tree at the plugin path and a blob at the catalog path', async () => {

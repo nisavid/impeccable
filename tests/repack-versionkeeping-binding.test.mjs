@@ -81,3 +81,14 @@ test('planner and executor adapters pass the issued bytes to the same independen
     assert.equal(calls, 2);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test('without a caller anchor the adopted issued-manifest anchor is absent, so neither entry runs', () => {
+  const f = fixture(); let calls = 0; const run = () => { calls++; return { status: 'ready', destination: { config_profile: 'host-compatible' } }; };
+  try {
+    // The same binding and manifest run when the anchor is supplied.
+    runBoundVersionkeeping(f.binding, 'planner', [], run, f.issued, f.anchor);
+    assert.equal(calls, 1);
+    for (const operation of ['planner', 'executor']) assert.throws(() => runBoundVersionkeeping(f.binding, operation, [], run, f.issued), /issued identity unavailable/, operation);
+    assert.equal(calls, 1);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

@@ -17,6 +17,8 @@ test('accepts only the selected active keyring account with repository push acce
   const f = fixture();
   assert.equal(verifyTagProvider(f.run).principal, 'nisavid');
   assert.equal(f.calls.length, 3);
+  // Metadata only: --no-refresh keeps gh from refreshing a stored token.
+  assert.deepEqual(f.calls[0].args, ['auth', 'status', '--active', '--no-refresh', '--hostname', 'github.com', '--json', 'hosts', '--jq', '[.hosts[] | .[] | {active,login,state,gitProtocol,tokenSource}]']);
   for (const c of f.calls) {
     assert.equal(c.exe, '/usr/bin/gh');
     assert.equal(c.opts.env.GH_TOKEN, undefined);

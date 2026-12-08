@@ -28,7 +28,9 @@ test('the same dispatcher executes each independently admitted effect against an
     assert.match(result.outcome, /verified/);
   }
 });
-test('existing-ref operation never accesses the adapter', async () => {
+test('existing-ref operations never access the adapter', async () => {
   const adapter = new Proxy({}, { get() { assert.fail('provider accessed'); } });
-  await assert.rejects(dispatchFirstRelease({ operation: 'marketplace-reviewed', request, bytes, adapter }), /unsupported/);
+  for (const operation of ['plan-versionkeeping', 'marketplace-reviewed', 'marketplace-recover']) {
+    await assert.rejects(dispatchFirstRelease({ operation, request, bytes, adapter }), /unsupported first-release operation/, operation);
+  }
 });
