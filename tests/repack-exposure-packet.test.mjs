@@ -54,3 +54,17 @@ test('rejects noncanonical and future observations with one-minute skew allowanc
   assert.throws(() => validateExposurePacket({ ...packet(), cutoff: future.cutoff }, future, 'candidate', evidence, now), /scope/);
   assert.doesNotThrow(() => validateExposurePacket(packet(), scope, 'candidate', evidence, now));
 });
+
+test('observations expire at the maximum age, measured from the oldest one', async () => {
+  const { MAX_OBSERVATION_AGE_MS, evidenceExpiry, requireFreshEvidence } = await import('../scripts/lib/repack-exposure-packet.mjs');
+  assert.equal(MAX_OBSERVATION_AGE_MS, 24 * 60 * 60 * 1000);
+  const two = packet(); two.sources[0].observedAt = '2026-11-28T12:00:30Z';
+  const custody = { confirmedAt: '2026-11-28T12:02:00Z' };
+  const limit = Date.parse('2026-11-29T12:00:30Z');
+  assert.equal(evidenceExpiry(two, custody, limit), limit);
+  assert.equal(requireFreshEvidence(two, custody, limit), limit);
+  assert.throws(() => requireFreshEvidence(two, custody, limit + 1000), error => error.message === 'observation evidence expired');
+  // The custody confirmation counts as an observation too.
+  assert.throws(() => requireFreshEvidence(packet(), { confirmedAt: '2026-11-28T11:00:00Z' }, Date.parse('2026-11-29T11:00:01Z')), /observation evidence expired/);
+  assert.throws(() => requireFreshEvidence(packet(), {}, limit), /observation evidence unavailable/);
+});

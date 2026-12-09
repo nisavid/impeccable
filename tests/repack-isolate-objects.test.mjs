@@ -37,3 +37,12 @@ test('rejects a tree or annotated tag ID before the callback runs', () => {
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('reports a failed local Git command by its subcommand alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'repack-isolate-error-'));
+  try {
+    // An empty object directory has no snapshot commit, so `cat-file` fails.
+    const commit = 'a'.repeat(40);
+    assert.throws(() => withIsolatedObjects({ objectDirectory: root, commit, expectedObjects: [commit] }, () => assert.fail('must not proceed')), error => error.message === 'local Git cat-file failed' && !error.message.includes(root));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

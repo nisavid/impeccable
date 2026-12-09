@@ -1,9 +1,18 @@
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const REPACK_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+from\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))?$/;
 
+// An unparseable value can be a private service-assigned version, so an error
+// message carries at most its first 24 characters. This bounds length only: a
+// shorter value still appears whole.
+const SHOWN_VERSION_LENGTH = 24;
+function shown(version) {
+  const text = String(version);
+  return text.length > SHOWN_VERSION_LENGTH ? `${text.slice(0, SHOWN_VERSION_LENGTH)}...` : text;
+}
+
 function numeric(version, pattern = VERSION) {
   const match = typeof version === 'string' && version.match(pattern);
-  if (!match || match[0] !== version) throw new Error(`Invalid stable version: ${version}`);
+  if (!match || match[0] !== version) throw new Error(`Invalid stable version: ${shown(version)}`);
   const parts = match.slice(1).filter(value => value !== undefined).map(Number);
   if (parts.some(value => !Number.isSafeInteger(value))) throw new Error('Version exceeds safe integer range.');
   if (parts.length === 6 && (parts[0] !== parts[3] || parts[1] !== parts[4] || parts[2] <= parts[5])) throw new Error('Invalid upstream provenance in exposed version.');
@@ -28,8 +37,8 @@ export function allocateVersion(upstream, inventory, { advance = false } = {}) {
     const known = identities.get(record.version) ?? {};
     for (const key of ['archiveSha256', 'inputsSha256', 'reservationSha256']) {
       if (record[key] !== undefined) {
-        if (!/^[0-9a-f]{64}$/.test(record[key])) throw new Error('Invalid exposed identity digest.');
-        if (known[key] && known[key] !== record[key]) throw new Error(`Conflicting exposed version identity: ${record.version}`);
+        if (typeof record[key] !== 'string' || !/^[0-9a-f]{64}$/.test(record[key])) throw new Error('Invalid exposed identity digest.');
+        if (known[key] && known[key] !== record[key]) throw new Error(`Conflicting exposed version identity: ${shown(record.version)}`);
         known[key] = record[key];
       }
     }
@@ -53,7 +62,7 @@ export function validateExposureRows(rows, { version, reservationSha256, archive
   for (const row of rows) {
     const exposed = numeric(row?.version, REPACK_VERSION);
     for (const key of ['archiveSha256', 'inputsSha256', 'reservationSha256']) {
-      if (row[key] !== undefined && !/^[0-9a-f]{64}$/.test(row[key])) throw new Error('Invalid exposed identity digest.');
+      if (row[key] !== undefined && (typeof row[key] !== 'string' || !/^[0-9a-f]{64}$/.test(row[key]))) throw new Error('Invalid exposed identity digest.');
     }
     const order = compare(exposed, reserved);
     if (order > 0) throw new Error(`Exposed version is above the reserved version: ${row.version}`);

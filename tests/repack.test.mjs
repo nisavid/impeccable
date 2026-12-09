@@ -27,6 +27,13 @@ test('allocates matching upstream version, then monotonic packaging and upstream
   ] }), /conflict/i);
 });
 
+test('allocation checks that a digest is a string and shows an unparsed version only in part', () => {
+  assert.throws(() => allocateVersion('4.8.0', { complete: true, records: [{ version: '4.8.0', archiveSha256: ['a'.repeat(64)] }] }), /Invalid exposed identity digest/);
+  const version = `private-${'9'.repeat(40)}`;
+  assert.throws(() => allocateVersion('4.8.0', { complete: true, records: [{ version, archiveSha256: 'a'.repeat(64) }, { version, archiveSha256: 'b'.repeat(64) }] }), error => error.message === `Conflicting exposed version identity: private-${'9'.repeat(16)}...`);
+  assert.throws(() => allocateVersion('4.8.0', { complete: true, records: [{ version }] }), error => error.message === `Invalid stable version: private-${'9'.repeat(16)}...`);
+});
+
 test('accepts only a boolean or absent advance flag', () => {
   const inventory = { complete: true, records: [] };
   assert.equal(allocateVersion('4.8.0', inventory, {}), '4.8.0');
@@ -63,10 +70,12 @@ test('exposure rows at or above the reserved version fail closed unless they are
     ['newer line', { version: '4.11.0' }, /above the reserved version/],
     ['newer major', { version: '5.0.0' }, /above the reserved version/],
     ['unparseable version', { version: 'not-a-version' }, /Invalid stable version/],
+    ['long unparseable version', { version: `private-${'9'.repeat(40)}` }, error => error.message === `Invalid stable version: private-${'9'.repeat(16)}...`],
     ['leading zero', { version: '04.10.0' }, /Invalid stable version/],
     ['bad provenance', { version: '4.9.2+from.4.8.0' }, /Invalid upstream provenance/],
     ['malformed digest', { ...own, archiveSha256: 'B'.repeat(64) }, /Invalid exposed identity digest/],
     ['malformed digest below the reserved version', { version: '4.9.0', reservationSha256: 'd'.repeat(63) }, /Invalid exposed identity digest/],
+    ['digest that is not a string', { ...own, archiveSha256: [reserved.archiveSha256] }, /Invalid exposed identity digest/],
     ['missing row', null, /Invalid stable version/],
   ]) {
     assert.throws(() => validateExposureRows([own, row], against), expected, name);

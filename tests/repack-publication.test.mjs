@@ -9,8 +9,13 @@ import * as crypto from 'node:crypto';
 
 const program = resolve('scripts/repack-publication.mjs');
 
-function exposure(dir, candidate, rows = []) {
-  const cutoff = '2026-11-28T00:00:00Z';
+// Evidence timestamps are canonical UTC seconds. Acts refuse observations older
+// than the maximum age, so the fixtures observe an hour before the run.
+const utcSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+const observedAt = utcSeconds(Date.now() - 60 * 60 * 1000);
+const expiresAt = at => utcSeconds(Date.parse(at) + 24 * 60 * 60 * 1000);
+
+function exposure(dir, candidate, rows = [], cutoff = observedAt) {
   const digest = b => crypto.createHash('sha256').update(b).digest('hex');
   const scope = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', cutoff, sources: ['private'] }));
   const source = Buffer.from(JSON.stringify({ attempt: 'attempt-1', coordinator: 'operator', sourceId: 'private', observedAt: cutoff, rows })); fs.writeFileSync(join(dir, 'source.txt'), source);
@@ -34,15 +39,15 @@ const approved = file => ['--request-sha256', sha256(fs.readFileSync(file))];
 
 // A complete fork request for one act over a real one-commit snapshot graph.
 // `rows` receives the request identity and returns the packet's exposure rows.
-function actRequest(dir, operation, { version, rows = () => [] } = {}) {
+function actRequest(dir, operation, { version, rows = () => [], at = observedAt } = {}) {
   const source = join(dir, 'snapshot');
   const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
   execFileSync('git', ['init', '-q', source]);
   fs.writeFileSync(join(source, 'file'), 'fixture'); git('add', 'file');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
   const commit = git('rev-parse', 'HEAD'), objects = git('rev-list', '--objects', '--no-object-names', commit).split('\n');
-  const asset = Buffer.from('candidate'), ident = identity(dir, asset, commit, version), exp = exposure(dir, ident.candidate, rows(ident));
-  const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
+  const asset = Buffer.from('candidate'), ident = identity(dir, asset, commit, version), exp = exposure(dir, ident.candidate, rows(ident), at);
+  const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation, custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: at, scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: at }));
   const inventory = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit, objects }));
   const qualification = Buffer.from(JSON.stringify({ candidate: ident.candidate, qualified: true, snapshot: commit, archiveSha256: sha256(asset), releaseId: 123, assetId: 456 }));
   fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), inventory); fs.writeFileSync(join(dir, 'asset.zip'), asset); fs.writeFileSync(join(dir, 'qualification.json'), qualification);
@@ -52,6 +57,7 @@ function actRequest(dir, operation, { version, rows = () => [] } = {}) {
 }
 
 const noAdapter = () => assert.fail('adapter built');
+const checked = (operation, requestSha256, at = observedAt) => ({ outcome: 'checked', operation, requestSha256, evidenceExpiresAt: expiresAt(at), evidenceFresh: true });
 
 test('stops before creating a tag when publication prerequisites are unavailable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'repack-publish-'));
@@ -77,7 +83,7 @@ test('refuses a request that names no fork destination before any provider call'
     const { createHash } = crypto;
     const asset = Buffer.from('candidate');
     const ident = identity(dir, asset);
-    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'draft', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
+    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'draft', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: observedAt, scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: observedAt, observedAt: observedAt }));
     const digest = bytes => createHash('sha256').update(bytes).digest('hex');
     writeFileSync(join(dir, 'evidence.json'), evidence); writeFileSync(join(dir, 'asset.zip'), asset);
     const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit: 'a'.repeat(40), objects: ['a'.repeat(40)] }));
@@ -109,7 +115,7 @@ test('rejects an object inventory bound to a different candidate', () => {
     const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     const asset = Buffer.from('candidate');
     const ident = identity(dir, asset);
-    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'draft', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z', observedAt: '2026-11-28T00:00:00Z' }));
+    const evidence = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'draft', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: observedAt, scopeSha256: exposure(dir, ident.candidate).exposureScope.sha256, packetSha256: exposure(dir, ident.candidate).exposurePacket.sha256, confirmedAt: observedAt, observedAt: observedAt }));
     const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: 'different', commit: 'a'.repeat(40), objects: ['a'.repeat(40)] }));
     for (const [name, bytes] of [['evidence.json', evidence], ['asset.zip', asset], ['objects.json', objects]]) fs.writeFileSync(join(dir, name), bytes);
     const req = { ...exposure(dir, ident.candidate), ...ident, objectDirectory: dir, asset: join(dir, 'asset.zip'), assetSha256: digest(asset), boundary: { path: join(dir, 'evidence.json'), sha256: digest(evidence) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } };
@@ -147,7 +153,7 @@ test('CLI passes pinned objects through the GitHub adapter to an offline tag tra
   try {
     const asset = Buffer.from('candidate'), ident = identity(dir, asset), digest = b => crypto.createHash('sha256').update(b).digest('hex');
     const exp = exposure(dir, ident.candidate);
-    const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'tag', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: '2026-11-28T00:00:00Z', scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: '2026-11-28T00:00:00Z' }));
+    const boundary = Buffer.from(JSON.stringify({ candidate: ident.candidate, operation: 'tag', custody: 'held', inventory: 'complete', coordinator: 'operator', attempt: 'attempt-1', cutoff: observedAt, scopeSha256: exp.exposureScope.sha256, packetSha256: exp.exposurePacket.sha256, confirmedAt: observedAt }));
     const objects = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit: ident.commit, objects: [ident.commit] }));
     fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), objects); fs.writeFileSync(join(dir, 'asset.zip'), asset);
     const req = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', expectedObjects: ['f'.repeat(40)], objectDirectory: dir, asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: digest(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: digest(objects) } };
@@ -199,7 +205,7 @@ test('check runs the local validations of the named operation and builds no adap
   try {
     const { file, request } = actRequest(dir, 'tag');
     const digest = approved(file)[1];
-    assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { outcome: 'checked', operation: 'tag', requestSha256: digest });
+    assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), checked('tag', digest));
     const { remote: _remote, ...noDestination } = request;
     fs.writeFileSync(file, JSON.stringify(noDestination));
     await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), /invalid destination/);
@@ -217,7 +223,7 @@ test('check reports each first-release act its boundary names under that request
     try {
       const { file, request } = actRequest(dir, operation);
       const digest = approved(file)[1];
-      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { outcome: 'checked', operation, requestSha256: digest });
+      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), checked(operation, digest));
       if (operation === 'publish' || operation === 'marketplace') {
         const stale = Buffer.from(JSON.stringify({ candidate: request.candidate, qualified: true, snapshot: 'f'.repeat(40), archiveSha256: request.assetSha256 }));
         fs.writeFileSync(join(dir, 'stale-qualification.json'), stale);
@@ -247,7 +253,7 @@ test('a draft act isolates its object graph before any adapter exists', async ()
     await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], noAdapter), /object count mismatch|inventory mismatch/);
     fs.mkdirSync(join(dir, 'empty-objects'));
     fs.writeFileSync(file, JSON.stringify({ ...request, objectDirectory: join(dir, 'empty-objects') }));
-    await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], noAdapter), /cat-file -t|snapshot object is not a commit/);
+    await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], noAdapter), error => error.message === 'local Git cat-file failed');
     fs.writeFileSync(file, JSON.stringify(request));
     let built = 0;
     await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], () => { built++; throw Error('adapter reached'); }), /adapter reached/);
@@ -271,7 +277,7 @@ test('check passes exposure rows from this release\'s own earlier acts for each 
       const rows = ident => version ? [{ version: '4.10.0', archiveSha256: 'c'.repeat(64) }, { version, reservationSha256: ident.candidate }] : ownRows(ident);
       const { file } = actRequest(dir, operation, { version, rows });
       const digest = approved(file)[1];
-      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { outcome: 'checked', operation, requestSha256: digest });
+      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), checked(operation, digest));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -316,12 +322,15 @@ test('a conflicting exposure row stops a real act and its check before any adapt
   for (const [name, rows, expected, version] of [
     ['another reservation at the same version', () => [{ version: '4.10.0', reservationSha256: 'd'.repeat(64) }], conflict],
     ['another archive digest', ident => [{ version: '4.10.0', reservationSha256: ident.candidate, archiveSha256: 'd'.repeat(64) }], conflict],
+    ['another inputs digest', ident => [{ version: '4.10.0', reservationSha256: ident.candidate, inputsSha256: 'd'.repeat(64) }], conflict],
     ['no digest', () => [{ version: '4.10.0' }], conflict],
     ['an equal number written differently', ident => [{ version: '4.10.1', reservationSha256: ident.candidate }], conflict, '4.10.1+from.4.10.0'],
     ['a higher patch', () => [{ version: '4.10.1+from.4.10.0' }], above],
     ['a newer line', () => [{ version: '4.11.0' }], above],
     ['an unparseable version', () => [{ version: 'not-a-version' }], /Invalid stable version/],
+    ['a long unparseable version, shown only in part', () => [{ version: `service-assigned-${'7'.repeat(40)}` }], error => error.message === 'Invalid stable version: service-assigned-7777777...'],
     ['a malformed digest', () => [{ version: '4.9.0', archiveSha256: 'd'.repeat(63) }], /Invalid exposed identity digest/],
+    ['a digest that is not a string', () => [{ version: '4.9.0', archiveSha256: ['d'.repeat(64)] }], /Invalid exposed identity digest/],
   ]) {
     const dir = mkdtempSync(join(tmpdir(), 'repack-conflict-'));
     try {
@@ -330,4 +339,49 @@ test('a conflicting exposure row stops a real act and its check before any adapt
       await assert.rejects(runPublicationCli(['check', file, ...approved(file)], noAdapter), expected, name);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('the existing-ref marketplace operations stop at the command line before any adapter exists', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  for (const operation of ['plan-versionkeeping', 'marketplace-reviewed', 'marketplace-recover']) {
+    const dir = mkdtempSync(join(tmpdir(), `repack-disabled-${operation}-`));
+    try {
+      // A request complete enough for the first-release marketplace act.
+      const { file } = actRequest(dir, 'marketplace');
+      await assert.rejects(runPublicationCli([operation, file, ...approved(file)], noAdapter), /Existing-ref marketplace operations disabled/, operation);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('every act refuses observations older than the maximum age, and check reports the expiry', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const stale = utcSeconds(Date.now() - 24 * 60 * 60 * 1000 - 60 * 1000);
+  for (const operation of ['tag', 'draft', 'publish', 'marketplace']) {
+    const dir = mkdtempSync(join(tmpdir(), `repack-expired-${operation}-`));
+    try {
+      const { file } = actRequest(dir, operation, { at: stale });
+      await assert.rejects(runPublicationCli([operation, file, ...approved(file)], noAdapter), error => error.message === 'observation evidence expired', operation);
+      const digest = approved(file)[1];
+      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), { ...checked(operation, digest, stale), evidenceFresh: false });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('the boundary refuses evidence that expires while the act runs', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-expiring-boundary-'));
+  const realNow = Date.now;
+  try {
+    const { file } = actRequest(dir, 'tag');
+    let custody;
+    const factory = options => {
+      custody = options.boundary();
+      // The observation is an hour old; a day later it is past the limit.
+      Date.now = () => realNow() + 24 * 60 * 60 * 1000;
+      options.boundary();
+      return assert.fail('expired boundary accepted');
+    };
+    await assert.rejects(runPublicationCli(['tag', file, ...approved(file)], factory), error => error.message === 'observation evidence expired');
+    assert.equal(custody.operation, 'tag');
+  } finally { Date.now = realNow; rmSync(dir, { recursive: true, force: true }); }
 });

@@ -2,6 +2,9 @@ import { strictJson } from './repack-strict-json.mjs';
 import { createHash } from 'node:crypto';
 import { readBounded } from './repack-bounded-file.mjs';
 const MAX_CLOCK_SKEW_MS = 60000;
+// A hosted act refuses an observation older than this. Refreshing one changes
+// the pinned packet, so the request digest and the approval that carries it.
+export const MAX_OBSERVATION_AGE_MS = 24 * 60 * 60 * 1000;
 function utc(value, now) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return NaN;
   const time = Date.parse(value);
@@ -35,4 +38,19 @@ export function validateCustody(custody, scope, packet, pins, candidate, operati
   const observations = Array.isArray(packet?.sources) ? packet.sources.map(source => utc(source?.observedAt, now)) : [];
   if (!['tag', 'draft', 'publish', 'marketplace'].includes(operation) || custody?.operation !== operation || !observations.length || observations.some(value => !Number.isFinite(value)) || !Number.isFinite(cutoff) || !Number.isFinite(confirmed) || confirmed < Math.max(cutoff, ...observations) || custody?.candidate !== candidate || custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.attempt !== scope.attempt || custody?.coordinator !== scope.coordinator || packet?.attempt !== scope.attempt || packet?.coordinator !== scope.coordinator || custody?.cutoff !== scope.cutoff || custody?.scopeSha256 !== pins.scopeSha256 || custody?.packetSha256 !== pins.packetSha256 || !/^[a-f0-9]{64}$/.test(pins.scopeSha256) || !/^[a-f0-9]{64}$/.test(pins.packetSha256)) throw Error('custody confirmation mismatch');
   return custody;
+}
+
+// When the oldest observation, a source's `observedAt` or the custody
+// `confirmedAt`, passes the maximum age. The scope's cutoff, the reservation,
+// the bindings and the qualification are facts and do not expire.
+export function evidenceExpiry(packet, custody, now = Date.now()) {
+  const times = [...(Array.isArray(packet?.sources) ? packet.sources : []).map(source => source?.observedAt), custody?.confirmedAt].map(value => utc(value, now));
+  if (times.some(time => !Number.isFinite(time))) throw Error('observation evidence unavailable');
+  return Math.min(...times) + MAX_OBSERVATION_AGE_MS;
+}
+
+export function requireFreshEvidence(packet, custody, now = Date.now()) {
+  const expiresAt = evidenceExpiry(packet, custody, now);
+  if (now > expiresAt) throw Error('observation evidence expired');
+  return expiresAt;
 }
