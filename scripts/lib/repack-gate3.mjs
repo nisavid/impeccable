@@ -67,7 +67,7 @@ async function verifiedRelease(adapter, request, bytes, expectedDraft) {
   if (qualification?.candidate !== request.candidate || qualification?.qualified !== true || qualification.snapshot !== request.commit || qualification.archiveSha256 !== createHash('sha256').update(bytes).digest('hex')) throw Error('qualification unavailable');
   if (await adapter.readTag(request.tag) !== request.commit) throw Error('tag conflict');
   const release = await adapter.readRelease(request.tag);
-  if (release?.tag !== request.tag || release.prerelease !== false || (expectedDraft !== undefined && release.draft !== expectedDraft)) throw Error('published release required');
+  if (release?.tag !== request.tag || release.title !== releaseTitle(request.tag) || release.prerelease !== false || (expectedDraft !== undefined && release.draft !== expectedDraft)) throw Error('published release required');
   const asset = await adapter.readAssetObservation(request.assetName);
   if (!Buffer.isBuffer(asset?.bytes) || !asset.bytes.equals(bytes) || asset.releaseId !== release.id) throw Error('asset conflict');
   const assetId = asset.assetId;
