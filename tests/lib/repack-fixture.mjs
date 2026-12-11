@@ -5,6 +5,12 @@ import { writeZip } from '../../scripts/lib/repack-zip.mjs';
 import { sha256 } from '../../scripts/repack.mjs';
 
 export const json = value => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
+// The literal origins the package guard reads from runtime bytes: every http(s)
+// scheme, host, and optional port. Tests that splice the in-tree launcher into a
+// fixture enroll what that launcher holds, so they exercise the repack tooling
+// rather than the wording of upstream's messages. Same pattern as
+// scripts/lib/repack-package.mjs; the guard's own negative tests keep it honest.
+export const literalOrigins = bytes => [...new Set([...bytes.toString('utf8').matchAll(/https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?/g)].map(match => match[0]))].sort();
 export const file = (name, content, mode = 0o644) => ({ name, bytes: Buffer.isBuffer(content) ? content : Buffer.from(content), mode });
 
 // Mirrors the shape of upstream's Claude project hooks and plugin hooks: the
