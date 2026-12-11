@@ -6,6 +6,12 @@ Ivan's instructions govern issue and pull-request work in `nisavid/impeccable`.
 The contribution restrictions below naming `pbakaus` and `abdulwahabone` apply
 to upstream `pbakaus/impeccable`. Follow them when contributing upstream.
 
+Hosted `repack-v*` tags are protected by the tag ruleset
+`repack-tags-immutable`, which forbids updating or deleting them and has no
+bypass actors. Ivan approved it on 2026-12-09, before the first release tag.
+A wrongly created tag can be removed only after Ivan changes or removes that
+ruleset.
+
 Before using the engineering skills, read the
 [Agent skills setup](CLAUDE.md#agent-skills).
 
