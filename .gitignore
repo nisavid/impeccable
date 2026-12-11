@@ -21,6 +21,9 @@ build/
 # Build artifacts
 *.log
 
+# Fake executables the repack tests stage in the repo root
+.fixture-*/
+
 # Cargo (the Rust workspace; Cargo.lock IS tracked, it pins the engine build)
 /target/
 
