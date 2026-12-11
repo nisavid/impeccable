@@ -92,7 +92,9 @@ if [ "$1" = hook ]; then cat; fi
   // the engine's `context` output; the relocation under test is the engine's part.
   const context = run(launcher, ['context', 'two words'], { env: engineEnv }).stdout;
   assert.ok(context.startsWith(output('context', 'two words')), 'the relocated launcher should hand the engine the same arguments and paths');
-  assert.match(context.slice(output('context', 'two words').length), /^(?:\n?OPENAI_PLUGIN_[A-Z_]+:[^\n]*\n?)*$/);
+  const tail = context.slice(output('context', 'two words').length);
+  const noteLines = tail === '' ? [] : tail.replace(/\n$/, '').split('\n');
+  assert.ok(noteLines.every(line => /^OPENAI_PLUGIN_[A-Z_]+:/.test(line)), `unexpected output after the engine's: ${JSON.stringify(tail)}`);
 
   const postToolUse = {
     hook_event_name: 'PostToolUse', session_id: 'fixture', cwd,
