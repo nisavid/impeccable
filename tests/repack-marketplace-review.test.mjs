@@ -28,7 +28,7 @@ test('existing-marketplace route binds qualification, reviewed executor and fina
     async verifyBoundary() { return { custody: 'held', inventory: 'complete', candidate: request.candidate }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return bound.qualification; },
-    async readTag() { return snapshot; }, async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readTag() { return snapshot; }, async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetObservation() { return { releaseId: 123, assetId: 456, bytes }; }, async verifyMarketplaceCandidate() { return true; },
     async readMarketplace() { return ref; },
     async executeReviewedPlan() { writes++; ref = snapshot; return { status: 'verified', source_sha: snapshot, destination: { ref: 'refs/heads/marketplace', endpoint_fingerprint: endpoint } }; },
@@ -54,7 +54,7 @@ test('lost acknowledgement recovers read-only only after custody and attempt set
     async verifyBoundary() { return { custody: 'held', inventory: 'complete', candidate: request.candidate, attemptSettled: settled }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return bound.qualification; }, async readTag() { return snapshot; },
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; }, async readAssetObservation() { return { releaseId: 123, assetId: 456, bytes }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; }, async readAssetObservation() { return { releaseId: 123, assetId: 456, bytes }; },
     async readMarketplaceEvidence() { return { ref: 'refs/heads/marketplace', sha: ref, endpoint, catalogMatches: true }; },
     async executeReviewedPlan() { writes++; },
   };
@@ -75,7 +75,7 @@ test('detects a changed release asset after reviewed marketplace execution', asy
   const adapter = {
     async verifyBoundary() { return { custody: 'held', inventory: 'complete', candidate: request.candidate }; },
     async verifyQualification() { return bound.qualification; }, async readTag() { return snapshot; },
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetObservation() { return { releaseId: 123, assetId: 456, bytes: asset }; },
     async verifyMarketplaceCandidate() { return true; }, async readMarketplace() { return ref; },
     async executeReviewedPlan() { ref = snapshot; asset = Buffer.from('replaced'); return { status: 'verified', source_sha: snapshot, destination: { ref: 'refs/heads/marketplace', endpoint_fingerprint: endpoint } }; },
@@ -94,7 +94,7 @@ test('recovery detects an asset change during marketplace readback without execu
   const adapter = {
     async verifyBoundary() { return { custody: 'held', inventory: 'complete', candidate: request.candidate, attemptSettled: true }; },
     async verifyQualification() { return bound.qualification; }, async readTag() { return snapshot; },
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetObservation() { return { releaseId: 123, assetId: 456, bytes: asset }; },
     async readMarketplaceEvidence() { asset = Buffer.from('replaced'); return { ref: 'refs/heads/marketplace', sha: snapshot, endpoint, catalogMatches: true }; },
     async executeReviewedPlan() { executions++; },

@@ -32,6 +32,31 @@ test('creates a draft and reads back the exact asset; retry is idempotent', asyn
   assert.equal(f.calls.filter(x => x === 'upload').length, 1);
 });
 
+test('asks for a draft titled Impeccable and the version, and refuses a draft readback with another title', async () => {
+  const f = fixture(); const created = [];
+  const create = f.adapter.createDraft;
+  f.adapter.createDraft = async value => { created.push(value); await create(value); };
+  await gate3(f.adapter, request, f.bytes);
+  assert.deepEqual(created, [{ tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false }]);
+  for (const title of ['repack-v4.10.0', 'Impeccable 4.10.1', undefined]) {
+    const g = fixture();
+    g.adapter.createDraft = async value => { g.setDraft({ ...value, title }); };
+    await assert.rejects(gate3(g.adapter, request, g.bytes), /draft conflict or failed readback/, String(title));
+    assert.ok(!g.calls.includes('upload'));
+    const h = fixture(); h.setTag(request.commit); h.setDraft({ tag: request.tag, title, draft: true, prerelease: false });
+    await assert.rejects(gate3(h.adapter, request, h.bytes), /draft conflict or failed readback/, String(title));
+    assert.ok(!h.calls.includes('upload'));
+  }
+});
+
+test('refuses to finish when the draft title changes after the upload', async () => {
+  const f = fixture(); let reads = 0;
+  const read = f.adapter.readDraft;
+  f.adapter.readDraft = async () => { const draft = await read(); return draft && (++reads === 3 ? { ...draft, title: 'repack-v4.10.0' } : draft); };
+  await assert.rejects(gate3(f.adapter, request, f.bytes), /draft changed/);
+  assert.equal(f.calls.filter(x => x === 'upload').length, 1);
+});
+
 test('stops before mutation when inventory is unknown', async () => {
   const f = fixture(); f.adapter.verifyBoundary = async () => ({ custody: 'held', inventory: 'unknown', candidate: 'candidate-1' });
   await assert.rejects(gate3(f.adapter, request, f.bytes), /boundary/);
@@ -39,7 +64,7 @@ test('stops before mutation when inventory is unknown', async () => {
 });
 
 test('resumes a matching interrupted draft without replacing a conflicting asset', async () => {
-  const f = fixture(); f.setTag(request.commit); f.setDraft({ id: 123, tag: request.tag, draft: true, prerelease: false });
+  const f = fixture(); f.setTag(request.commit); f.setDraft({ id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false });
   await gate3(f.adapter, request, f.bytes);
   assert.ok(!f.calls.includes('create-tag') && !f.calls.includes('create-draft'));
   f.setAsset(Buffer.from('different'));
@@ -71,7 +96,7 @@ test('stops when exclusive custody is lost before a draft write', async () => {
 
 test('publishes then advances marketplace, and safely retries both', async () => {
   const { publish, advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
-  const f = fixture(); let release = { id: 123, tag: request.tag, draft: true, prerelease: false }; let market = null; const actions = [];
+  const f = fixture(); let release = { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false }; let market = null; const actions = [];
   Object.assign(f.adapter, {
     async readRelease() { return { ...release }; },
     async publishRelease() { actions.push('publish'); release.draft = false; },
@@ -95,7 +120,7 @@ test('marketplace never advances before publication or on a changed prior ref', 
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); let writes = 0; f.setTag(request.commit); f.setAsset(f.bytes);
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: true, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false }; },
     async readMarketplace() { return 'b'.repeat(40); },
     async advanceMarketplace() { writes++; },
     async readAssetId() { return 456; },
@@ -109,7 +134,7 @@ test('rejects a changed marketplace instead of replacing it', async () => {
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { return true; },
@@ -124,7 +149,7 @@ test('creates a marketplace ref only when its expected prior state is absent', a
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let ref = null;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { return true; },
@@ -140,7 +165,7 @@ test('reconciles a publish response lost after the release was published', async
   const { publish } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let draft = true, writes = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft, prerelease: false }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async publishRelease() { writes++; draft = false; throw Error('response lost'); },
@@ -154,7 +179,7 @@ test('reconciles a marketplace response lost after the ref moved', async () => {
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let ref = null, writes = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { return true; },
@@ -172,7 +197,7 @@ test('preserves the qualified marketplace when release asset readback differs', 
   const f = fixture(); f.setTag(request.commit); f.setAsset(Buffer.from('wrong bytes'));
   let ref = 'b'.repeat(40), writes = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { return true; },
@@ -197,7 +222,7 @@ test('a lost tag acknowledgement stops before draft and a later reconciled read 
 test('does not upload when the draft has become published before upload', async () => {
   const f = fixture(); f.setTag(request.commit);
   let reads = 0;
-  f.adapter.readDraft = async () => ({ id: 123, tag: request.tag, draft: ++reads === 1, prerelease: false });
+  f.adapter.readDraft = async () => ({ id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: ++reads === 1, prerelease: false });
   await assert.rejects(gate3(f.adapter, request, f.bytes), /draft/);
   assert.ok(!f.calls.includes('upload'));
 });
@@ -205,7 +230,7 @@ test('does not upload when the draft has become published before upload', async 
 test('does not upload to a prerelease or unknown draft', async () => {
   for (const prerelease of [true, undefined]) {
     const f = fixture(); f.setTag(request.commit);
-    f.adapter.readDraft = async () => ({ tag: request.tag, draft: true, prerelease });
+    f.adapter.readDraft = async () => ({ id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease });
     await assert.rejects(gate3(f.adapter, request, f.bytes), /draft/);
     assert.ok(!f.calls.includes('upload'));
   }
@@ -215,7 +240,7 @@ test('rejects a different marketplace snapshot even when structurally accepted',
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async readAssetId() { return 456; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { return true; },
@@ -229,7 +254,7 @@ test('refuses to publish if an identically named asset was replaced', async () =
   const { publish } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let ids = 0, writes = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: true, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false }; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async readAssetObservation() { return { releaseId: 123, assetId: ++ids === 1 ? 456 : 457, bytes: f.bytes }; },
     async publishRelease() { writes++; },
@@ -243,7 +268,7 @@ test('rejects downloaded bytes associated with a replaced release or asset', asy
   for (const observation of [{ releaseId: 124, assetId: 456 }, { releaseId: 123, assetId: 457 }]) {
     const f = fixture(); f.setTag(request.commit); let writes = 0;
     Object.assign(f.adapter, {
-      async readRelease() { return { id: 123, tag: request.tag, draft: true, prerelease: false }; },
+      async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false }; },
       async verifyQualification() { return { candidate: request.candidate, qualified: true, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex'), releaseId: 123, assetId: 456 }; },
       async readAssetObservation() { return { ...observation, bytes: f.bytes }; },
       async publishRelease() { writes++; },
@@ -257,7 +282,7 @@ test('detects a changed release asset after marketplace creation', async () => {
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let ref = null;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { return true; }, async readMarketplace() { return ref; },
     async advanceMarketplace(_old, next) { ref = next; f.setAsset(Buffer.from('replaced')); },
@@ -289,7 +314,7 @@ test('same-target marketplace recovery requires settled prior attempt', async ()
   Object.assign(f.adapter, {
     async verifyBoundary() { return { custody: 'held', inventory: 'complete', candidate: request.candidate, attemptSettled: settled }; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async verifyMarketplaceCandidate() { return true; }, async readMarketplace() { return request.commit; },
     async verifyMarketplace() { return true; }, async advanceMarketplace() { writes++; },
   });
@@ -315,7 +340,7 @@ test('a false marketplace preflight stops before any marketplace write', async (
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
   const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0, preflights = 0;
   Object.assign(f.adapter, {
-    async readRelease() { return { id: 123, tag: request.tag, draft: false, prerelease: false }; },
+    async readRelease() { return { id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: false, prerelease: false }; },
     async verifyQualification() { return { candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(f.bytes).digest('hex') }; },
     async verifyMarketplaceCandidate() { preflights++; return false; },
     async readMarketplace() { return null; },
@@ -324,4 +349,50 @@ test('a false marketplace preflight stops before any marketplace write', async (
   await assert.rejects(advanceMarketplace(f.adapter, request, f.bytes, null, request.commit), /marketplace candidate verification unavailable/);
   assert.equal(preflights, 1);
   assert.equal(writes, 0);
+});
+
+const wrongTitles = ['repack-v4.10.0', 'Impeccable 4.10.1', undefined];
+const qualifiedFor = bytes => ({ candidate: request.candidate, qualified: true, releaseId: 123, assetId: 456, snapshot: request.commit, archiveSha256: createHash('sha256').update(bytes).digest('hex') });
+
+test('a settled publish retry over a published release with the wrong title rejects', async () => {
+  const { publish } = await import('../scripts/lib/repack-gate3.mjs');
+  for (const title of wrongTitles) {
+    const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0;
+    Object.assign(f.adapter, {
+      async readRelease() { return { id: 123, tag: request.tag, title, draft: false, prerelease: false }; },
+      async verifyQualification() { return qualifiedFor(f.bytes); },
+      async publishRelease() { writes++; },
+    });
+    await assert.rejects(publish(f.adapter, request, f.bytes), /published release required/, String(title));
+    assert.equal(writes, 0);
+  }
+});
+
+test('a draft with the wrong title fails the release check before publication is sent', async () => {
+  const { publish } = await import('../scripts/lib/repack-gate3.mjs');
+  for (const title of wrongTitles) {
+    const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0;
+    Object.assign(f.adapter, {
+      async readRelease() { return { id: 123, tag: request.tag, title, draft: true, prerelease: false }; },
+      async verifyQualification() { return qualifiedFor(f.bytes); },
+      async publishRelease() { writes++; },
+    });
+    await assert.rejects(publish(f.adapter, request, f.bytes), /published release required/, String(title));
+    assert.equal(writes, 0);
+  }
+});
+
+test('the marketplace step refuses a published release with the wrong title', async () => {
+  const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
+  for (const title of wrongTitles) {
+    const f = fixture(); f.setTag(request.commit); f.setAsset(f.bytes); let writes = 0, ref = null;
+    Object.assign(f.adapter, {
+      async readRelease() { return { id: 123, tag: request.tag, title, draft: false, prerelease: false }; },
+      async verifyQualification() { return qualifiedFor(f.bytes); },
+      async verifyMarketplaceCandidate() { return true; }, async readMarketplace() { return ref; },
+      async advanceMarketplace(_old, next) { writes++; ref = next; }, async verifyMarketplace(next) { return ref === next; },
+    });
+    await assert.rejects(advanceMarketplace(f.adapter, request, f.bytes, null, request.commit), /published release required/, String(title));
+    assert.equal(writes, 0);
+  }
 });

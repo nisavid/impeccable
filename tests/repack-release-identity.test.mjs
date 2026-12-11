@@ -12,3 +12,9 @@ test('binds tag and asset to the reserved candidate and snapshot', () => {
   assert.throws(() => validateReleaseIdentity({ ...request, assetName: 'impeccable-9.0.0.zip' }, reservation, candidate, snapshot), /mismatch/);
   assert.throws(() => validateReleaseIdentity(request, reservation, candidate, { ...snapshot, inputsSha256: 'e'.repeat(64) }), /mismatch/);
 });
+test('titles a release Impeccable and its version, never its repack-v tag', async () => {
+  const { releaseTitle } = await import('../scripts/lib/repack-release-identity.mjs');
+  assert.equal(releaseTitle('repack-v4.10.0'), 'Impeccable 4.10.0');
+  assert.equal(releaseTitle('repack-v4.10.1+from.4.10.0'), 'Impeccable 4.10.1+from.4.10.0');
+  for (const tag of ['repack-v', 'skill-v4.10.0', 'Impeccable 4.10.0', undefined]) assert.throws(() => releaseTitle(tag), /invalid release tag/);
+});
