@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readZip } from '../scripts/lib/repack-zip.mjs';
 import { buildCandidate } from '../scripts/lib/repack-package.mjs';
 import { sha256, validateCandidate, writeCandidate } from '../scripts/repack.mjs';
-import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, file, fixture, json, rebind, repin, source, sourcePin, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
+import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, file, fixture, json, literalOrigins, rebind, repin, source, sourcePin, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
 
 const claudeFiles = result => new Map(result.claude.files.map(entry => [entry.name, entry]));
 const plugin = 'plugins/impeccable/';
@@ -239,9 +239,10 @@ test('runs each Claude hook command against the generated plugin root', { skip: 
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'impeccable-claude-runtime-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const output = path.join(root, 'generated candidate');
+  const launcherBytes = readFileSync(new URL('../skill/scripts/impeccable', import.meta.url));
   writeCandidate(fixture(files => {
-    files.find(entry => entry.name === 'scripts/impeccable').bytes = readFileSync(new URL('../skill/scripts/impeccable', import.meta.url));
-  }, ['https://github.com', 'https://impeccable.style']), output);
+    files.find(entry => entry.name === 'scripts/impeccable').bytes = launcherBytes;
+  }, literalOrigins(launcherBytes)), output);
   const pluginRoot = path.join(output, 'claude-marketplace/plugins/impeccable');
   const skill = path.join(pluginRoot, 'skills/impeccable');
   const launcher = path.join(skill, 'scripts/impeccable');
