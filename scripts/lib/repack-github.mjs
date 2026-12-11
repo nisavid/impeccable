@@ -7,6 +7,7 @@ import { bindHostExecutable } from './repack-host-executable.mjs';
 import { verifyTagProvider } from './repack-tag-provider.mjs';
 import { withIsolatedObjects } from './repack-isolate-objects.mjs';
 import { pushTag } from './repack-tag-transport.mjs';
+import { releaseTitle } from './repack-release-identity.mjs';
 
 export function validateReleaseTarget({ repository, remote, request }) {
   if (repository !== 'nisavid/impeccable' || remote !== `https://github.com/${repository}.git`) throw Error('invalid destination');
@@ -17,6 +18,7 @@ export function validateReleaseTarget({ repository, remote, request }) {
 // preconditions outside GitHub. This adapter does not establish either.
 export function githubAdapter({ repository, remote, request, boundary, qualification, tagPush = pushTag, verifyProvider, ghExecutable = '/usr/bin/gh', environment, timeoutMs = 30000 }) {
   validateReleaseTarget({ repository, remote, request });
+  const title = releaseTitle(request.tag);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('invalid provider timeout');
   const checkGh = bindHostExecutable(ghExecutable);
   const provider = verifyProvider ?? (() => verifyTagProvider(execFileSync, ghExecutable, checkGh));
@@ -88,11 +90,20 @@ export function githubAdapter({ repository, remote, request, boundary, qualifica
       }
     },
     async createTag(commit) { tagPush({ repository, objectDirectory: request.objectDirectory, expectedObjects: request.expectedObjects, tag: request.tag, commit }); },
-    async readDraft() { const row = release(); return row && { id: row.id, tag: row.tag_name, draft: row.draft, prerelease: row.prerelease }; },
-    async createDraft() { mutate(() => api(path('releases'), ['--method', 'POST', '-f', `tag_name=${request.tag}`, '-f', `name=${request.tag}`, '-F', 'draft=true', '-F', 'prerelease=false'])); },
-    async readRelease() { const row = release(); return row && { id: row.id, tag: row.tag_name, draft: row.draft, prerelease: row.prerelease }; },
+    async readDraft() { const row = release(); return row && { id: row.id, tag: row.tag_name, title: row.name, draft: row.draft, prerelease: row.prerelease }; },
+    async createDraft() { mutate(() => api(path('releases'), ['--method', 'POST', '-f', `tag_name=${request.tag}`, '-f', `name=${title}`, '-F', 'draft=true', '-F', 'prerelease=false'])); },
+    async readRelease() { const row = release(); return row && { id: row.id, tag: row.tag_name, title: row.name, draft: row.draft, prerelease: row.prerelease }; },
     async readAssetIdentity() { const row = asset(); return row?.asset ? { releaseId: row.releaseId, assetId: row.asset.id } : null; },
-    async publishRelease(expectedId) { const row = release(); if (row?.draft !== true || row.id !== expectedId || !Number.isSafeInteger(row.id)) throw Error('draft identity unavailable'); mutate(() => api(path(`releases/${expectedId}`), ['--method', 'PATCH', '-F', 'draft=false'])); },
+    // GitHub reset a repack draft's tag to an untagged- placeholder when an
+    // update left tag_name out, so publication sends the tag with draft=false
+    // and reads the release back.
+    async publishRelease(expectedId) {
+      const row = release();
+      if (row?.draft !== true || row.id !== expectedId || !Number.isSafeInteger(row.id) || row.name !== title) throw Error('draft identity unavailable');
+      mutate(() => api(path(`releases/${expectedId}`), ['--method', 'PATCH', '-f', `tag_name=${request.tag}`, '-F', 'draft=false']));
+      const after = release();
+      if (after?.id !== expectedId || after.draft !== false || after.tag_name !== request.tag || after.name !== title) throw Error('publish readback mismatch');
+    },
     async readAssetObservation() {
       const listing = asset(); if (!listing?.asset) return null;
       const row = listing.asset;

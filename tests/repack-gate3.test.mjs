@@ -32,6 +32,31 @@ test('creates a draft and reads back the exact asset; retry is idempotent', asyn
   assert.equal(f.calls.filter(x => x === 'upload').length, 1);
 });
 
+test('asks for a draft titled Impeccable and the version, and refuses a draft readback with another title', async () => {
+  const f = fixture(); const created = [];
+  const create = f.adapter.createDraft;
+  f.adapter.createDraft = async value => { created.push(value); await create(value); };
+  await gate3(f.adapter, request, f.bytes);
+  assert.deepEqual(created, [{ tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false }]);
+  for (const title of ['repack-v4.10.0', 'Impeccable 4.10.1', undefined]) {
+    const g = fixture();
+    g.adapter.createDraft = async value => { g.setDraft({ ...value, title }); };
+    await assert.rejects(gate3(g.adapter, request, g.bytes), /draft conflict or failed readback/, String(title));
+    assert.ok(!g.calls.includes('upload'));
+    const h = fixture(); h.setTag(request.commit); h.setDraft({ tag: request.tag, title, draft: true, prerelease: false });
+    await assert.rejects(gate3(h.adapter, request, h.bytes), /draft conflict or failed readback/, String(title));
+    assert.ok(!h.calls.includes('upload'));
+  }
+});
+
+test('refuses to finish when the draft title changes after the upload', async () => {
+  const f = fixture(); let reads = 0;
+  const read = f.adapter.readDraft;
+  f.adapter.readDraft = async () => { const draft = await read(); return draft && (++reads === 3 ? { ...draft, title: 'repack-v4.10.0' } : draft); };
+  await assert.rejects(gate3(f.adapter, request, f.bytes), /draft changed/);
+  assert.equal(f.calls.filter(x => x === 'upload').length, 1);
+});
+
 test('stops before mutation when inventory is unknown', async () => {
   const f = fixture(); f.adapter.verifyBoundary = async () => ({ custody: 'held', inventory: 'unknown', candidate: 'candidate-1' });
   await assert.rejects(gate3(f.adapter, request, f.bytes), /boundary/);
@@ -39,7 +64,7 @@ test('stops before mutation when inventory is unknown', async () => {
 });
 
 test('resumes a matching interrupted draft without replacing a conflicting asset', async () => {
-  const f = fixture(); f.setTag(request.commit); f.setDraft({ id: 123, tag: request.tag, draft: true, prerelease: false });
+  const f = fixture(); f.setTag(request.commit); f.setDraft({ id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease: false });
   await gate3(f.adapter, request, f.bytes);
   assert.ok(!f.calls.includes('create-tag') && !f.calls.includes('create-draft'));
   f.setAsset(Buffer.from('different'));
@@ -197,7 +222,7 @@ test('a lost tag acknowledgement stops before draft and a later reconciled read 
 test('does not upload when the draft has become published before upload', async () => {
   const f = fixture(); f.setTag(request.commit);
   let reads = 0;
-  f.adapter.readDraft = async () => ({ id: 123, tag: request.tag, draft: ++reads === 1, prerelease: false });
+  f.adapter.readDraft = async () => ({ id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: ++reads === 1, prerelease: false });
   await assert.rejects(gate3(f.adapter, request, f.bytes), /draft/);
   assert.ok(!f.calls.includes('upload'));
 });
@@ -205,7 +230,7 @@ test('does not upload when the draft has become published before upload', async 
 test('does not upload to a prerelease or unknown draft', async () => {
   for (const prerelease of [true, undefined]) {
     const f = fixture(); f.setTag(request.commit);
-    f.adapter.readDraft = async () => ({ tag: request.tag, draft: true, prerelease });
+    f.adapter.readDraft = async () => ({ id: 123, tag: request.tag, title: 'Impeccable 4.10.0', draft: true, prerelease });
     await assert.rejects(gate3(f.adapter, request, f.bytes), /draft/);
     assert.ok(!f.calls.includes('upload'));
   }

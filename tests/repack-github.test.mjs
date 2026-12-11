@@ -9,7 +9,7 @@ import { githubAdapter } from '../scripts/lib/repack-github.mjs';
 
 // Shell case arms for GitHub's documented release reads: get-by-tag answers
 // 404 for a draft, which is found only through the paginated release list.
-const draftListing = (row = '{"id":123,"tag_name":"repack-v4.10.0","draft":true,"prerelease":false}') => ` */releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+const draftListing = (row = '{"id":123,"tag_name":"repack-v4.10.0","name":"Impeccable 4.10.0","draft":true,"prerelease":false}') => ` */releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
  *'/releases?per_page=100&page=1') printf '%s' '[${row}]' ;;
  *'/releases?per_page=100&page=2') printf '[]' ;;
 `;
@@ -80,7 +80,8 @@ esac
 `, { mode: 0o755 });
     process.env.PATH = `${dir}:${oldPath}`;
     const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: join(dir, 'gh.cjs'), request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
-    assert.deepEqual(await adapter.readDraft(), { id: 123, tag: 'repack-v4.10.0', draft: true, prerelease: false });
+    assert.deepEqual(await adapter.readDraft(), { id: 123, tag: 'repack-v4.10.0', title: 'Impeccable 4.10.0', draft: true, prerelease: false });
+    assert.deepEqual(await adapter.readRelease(), { id: 123, tag: 'repack-v4.10.0', title: 'Impeccable 4.10.0', draft: true, prerelease: false });
     assert.deepEqual(await adapter.readAssetObservation(), { releaseId: 123, assetId: 456, bytes: Buffer.from('candidate') });
   } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
 });
@@ -127,12 +128,17 @@ const method = args => ghRequest(args).method;
 // list. Create release requires tag_name and stores the typed draft and
 // prerelease fields; this fake also refuses any create that is not a typed
 // draft, so a published-release creation cannot pass unnoticed. Update a
-// release answers 404 for an unknown ID, and draft=false publishes it. Delete
-// a release removes it. Create ref takes a fully qualified ref and a sha and
+// release answers 404 for an unknown ID, and draft=false publishes it. An
+// update that leaves tag_name out resets the release's tag to an untagged-
+// placeholder: GitHub did this to a repack draft on 2026-12-11, and the fake
+// applies it to every release update. Delete a release removes it. Create ref takes a fully qualified ref and a sha and
 // refuses one that exists. Each release holds at most one asset; an upload
 // gets ID 456 and the name it was sent with. A `fault-download` file fails
 // every asset download, and a `fault-patch` file makes a release update
-// apply and then fail, as an interrupted call whose write landed.
+// apply and then fail, as an interrupted call whose write landed. A
+// `fault-patch-row` file holds JSON fields that a release update writes over
+// the stored row after applying the request, as a provider whose result
+// differs from what was asked.
 function releaseProvider(dir, { releases = [], tag = null, assets = {}, refs = {} } = {}) {
   writeFileSync(join(dir, 'releases.json'), JSON.stringify(releases));
   writeFileSync(join(dir, 'refs.json'), JSON.stringify({ ...refs, ...(tag ? { 'refs/tags/repack-v4.10.0': tag } : {}) }));
@@ -164,7 +170,9 @@ else if(/\\/releases\\/assets\\/\\d+$/.test(p)) { if(fault('download')) process.
 else if(p.endsWith('/releases')) { if(method!=='POST') process.exit(7); if(typeof fields.tag_name!=='string') fail(422,'Validation Failed'); if(fields.draft!==true) fail(422,'fixture accepts only a typed draft=true create'); if(fields.prerelease!==undefined&&typeof fields.prerelease!=='boolean') fail(422,'Validation Failed');
   const all=rows(), row={id:123+all.length,tag_name:fields.tag_name,name:fields.name,draft:true,prerelease:fields.prerelease??false}; all.push(row); save(all); out(row); }
 else if(byId) { const all=rows(), i=all.findIndex(r=>String(r.id)===byId[1]); if(i<0) missing();
-  if(method==='PATCH') { for(const k of ['draft','prerelease']) if(k in fields&&typeof fields[k]!=='boolean') fail(422,'Validation Failed'); Object.assign(all[i],fields); save(all); out(all[i]); if(fault('patch')) process.exit(1); }
+  if(method==='PATCH') { for(const k of ['draft','prerelease']) if(k in fields&&typeof fields[k]!=='boolean') fail(422,'Validation Failed'); if('tag_name' in fields&&typeof fields.tag_name!=='string') fail(422,'Validation Failed');
+    if(!('tag_name' in fields)) all[i].tag_name='untagged-'+require('crypto').createHash('sha1').update(String(all[i].id)).digest('hex').slice(0,20);
+    Object.assign(all[i],fields); if(fault('patch-row')) Object.assign(all[i],JSON.parse(fs.readFileSync(path.join(d,'fault-patch-row'),'utf8'))); save(all); out(all[i]); if(fault('patch')) process.exit(1); }
   else if(method==='DELETE') { fs.rmSync(asset(all[i].id),{force:true}); all.splice(i,1); save(all); }
   else process.exit(7); }
 else process.exit(7);
@@ -175,7 +183,7 @@ else process.exit(7);
   const state = () => JSON.parse(readFileSync(join(dir, 'releases.json'), 'utf8'));
   const refState = () => JSON.parse(readFileSync(join(dir, 'refs.json'), 'utf8'));
   const assetState = () => JSON.parse(readFileSync(join(dir, 'assets.json'), 'utf8'));
-  const fault = (name, on) => on ? writeFileSync(join(dir, `fault-${name}`), '') : rmSync(join(dir, `fault-${name}`), { force: true });
+  const fault = (name, on) => on ? writeFileSync(join(dir, `fault-${name}`), on === true ? '' : JSON.stringify(on)) : rmSync(join(dir, `fault-${name}`), { force: true });
   return { gh, writes, state, refState, assetState, fault };
 }
 
@@ -193,7 +201,7 @@ test('draft creates one release found through the list, and a settled rerun writ
   try {
     const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40) }); let settled = false;
     assert.deepEqual(await draftRun(dir, gh, () => settled), { outcome: 'draft-verified', releaseId: 123, assetId: 456 });
-    assert.deepEqual(writes().filter(args => args[1].endsWith('/releases')), [['api', 'repos/nisavid/impeccable/releases', '--method', 'POST', '-f', 'tag_name=repack-v4.10.0', '-f', 'name=repack-v4.10.0', '-F', 'draft=true', '-F', 'prerelease=false']]);
+    assert.deepEqual(writes().filter(args => args[1].endsWith('/releases')), [['api', 'repos/nisavid/impeccable/releases', '--method', 'POST', '-f', 'tag_name=repack-v4.10.0', '-f', 'name=Impeccable 4.10.0', '-F', 'draft=true', '-F', 'prerelease=false']]);
     const uploads = writes().filter(args => args[1].startsWith('https://uploads.github.com/'));
     assert.equal(uploads.length, 1);
     const [upload] = uploads, input = upload[upload.indexOf('--input') + 1];
@@ -201,7 +209,7 @@ test('draft creates one release found through the list, and a settled rerun writ
     assert.equal(existsSync(input), false, 'the upload file is removed');
     assert.deepEqual(upload, ['api', 'https://uploads.github.com/repos/nisavid/impeccable/releases/123/assets?name=asset.zip', '--method', 'POST', '-H', 'Content-Type: application/octet-stream', '--input', input]);
     assert.equal(writes().length, 2);
-    assert.deepEqual(state().map(({ id, draft, prerelease }) => ({ id, draft, prerelease })), [{ id: 123, draft: true, prerelease: false }]);
+    assert.deepEqual(state().map(({ id, tag_name, name, draft, prerelease }) => ({ id, tag_name, name, draft, prerelease })), [{ id: 123, tag_name: 'repack-v4.10.0', name: 'Impeccable 4.10.0', draft: true, prerelease: false }]);
     settled = true;
     assert.deepEqual(await draftRun(dir, gh, () => settled), { outcome: 'draft-verified', releaseId: 123, assetId: 456 });
     assert.equal(writes().length, 2);
@@ -227,10 +235,21 @@ test('an existing draft from an unsettled attempt stops the run before any uploa
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a draft whose title is not Impeccable and its version fails the draft readback before any write', async () => {
+  for (const name of ['repack-v4.10.0', 'Impeccable 4.10.1', null]) {
+    const dir = mkdtempSync(join(process.cwd(), '.fixture-provider-'));
+    try {
+      const { gh, writes } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [{ id: 123, tag_name: 'repack-v4.10.0', name, draft: true, prerelease: false }] });
+      await assert.rejects(draftRun(dir, gh, () => true), /draft conflict or failed readback/, String(name));
+      assert.equal(writes().length, 0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
 const bytes = Buffer.from('qualified archive');
 const qualified = (releaseId = 123) => ({ candidate: 'fixture', qualified: true, snapshot: 'a'.repeat(40), archiveSha256: createHash('sha256').update(bytes).digest('hex'), releaseId, assetId: 456 });
 const heldBoundary = () => ({ candidate: 'fixture', custody: 'held', inventory: 'complete' });
-const draftRow = (draft = true) => ({ id: 123, tag_name: 'repack-v4.10.0', draft, prerelease: false });
+const draftRow = (draft = true) => ({ id: 123, tag_name: 'repack-v4.10.0', name: 'Impeccable 4.10.0', draft, prerelease: false });
 
 test('publish patches only the verified draft ID, once, and a published release takes no write and needs settlement', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
@@ -238,7 +257,7 @@ test('publish patches only the verified draft ID, once, and a published release 
     const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [draftRow()], assets: { 123: bytes } });
     const adapter = providerAdapter(gh, { boundary: heldBoundary, qualification: () => qualified() });
     assert.deepEqual(await dispatch('publish', adapter, bytes), { outcome: 'published-verified' });
-    assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/releases/123', '--method', 'PATCH', '-F', 'draft=false']]);
+    assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/releases/123', '--method', 'PATCH', '-f', 'tag_name=repack-v4.10.0', '-F', 'draft=false']]);
     assert.deepEqual(state(), [draftRow(false)]);
     await assert.rejects(dispatch('publish', adapter, bytes), /custody or prior attempt not settled/);
     assert.equal(writes().length, 1);
@@ -247,6 +266,34 @@ test('publish patches only the verified draft ID, once, and a published release 
     assert.equal(writes().length, 1);
     assert.deepEqual(state(), [draftRow(false)]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('publish keeps the tag on a provider that resets tag_name when a PATCH leaves it out', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
+  try {
+    // The fake resets the tag of a release whose update omits tag_name.
+    const probe = releaseProvider(dir, { releases: [draftRow()] });
+    execFileSync(probe.gh, ['api', 'repos/nisavid/impeccable/releases/123', '--method', 'PATCH', '-f', 'name=Impeccable 4.10.0'], { stdio: 'ignore' });
+    assert.match(probe.state()[0].tag_name, /^untagged-[0-9a-f]{20}$/);
+    rmSync(join(dir, 'calls'), { force: true });
+    const { gh, writes, state } = releaseProvider(dir, { tag: 'a'.repeat(40), releases: [draftRow()], assets: { 123: bytes } });
+    const adapter = providerAdapter(gh, { boundary: heldBoundary, qualification: () => qualified() });
+    assert.deepEqual(await dispatch('publish', adapter, bytes), { outcome: 'published-verified' });
+    assert.deepEqual(writes().map(args => ghRequest(args).fields), [{ tag_name: 'repack-v4.10.0', draft: false }]);
+    assert.deepEqual(state(), [draftRow(false)]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a wrong tag, title, or draft state in the readback after publishing fails the act', async () => {
+  for (const row of [{ tag_name: 'untagged-0123456789abcdef0123' }, { tag_name: 'repack-v4.10.1' }, { name: 'repack-v4.10.0' }, { name: 'Impeccable 4.10.1' }, { draft: true }]) {
+    const dir = mkdtempSync(join(process.cwd(), '.fixture-publish-'));
+    try {
+      const { gh, writes, fault } = releaseProvider(dir, { releases: [draftRow()] });
+      fault('patch-row', row);
+      await assert.rejects(providerAdapter(gh).publishRelease(123), /publish readback mismatch/, JSON.stringify(row));
+      assert.equal(writes().length, 1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 test('publish over an already-public release writes nothing and succeeds only after settlement', async () => {
@@ -282,6 +329,10 @@ test('publishRelease refuses another ID or a published release before writing', 
     const published = releaseProvider(dir, { releases: [draftRow(false)] });
     await assert.rejects(providerAdapter(published.gh).publishRelease(123), /draft identity unavailable/);
     assert.equal(published.writes().length, 0);
+    rmSync(join(dir, 'calls'), { force: true });
+    const misnamed = releaseProvider(dir, { releases: [{ ...draftRow(), name: 'repack-v4.10.0' }] });
+    await assert.rejects(providerAdapter(misnamed.gh).publishRelease(123), /draft identity unavailable/);
+    assert.equal(misnamed.writes().length, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -551,13 +602,14 @@ test('a failed, refused, or interrupted candidate leaves the earlier release, it
     assert.deepEqual(published(), before, 'after a refused marketplace advance');
 
     // No delete was sent, and every write went to the candidate's own release.
+    assert.equal(state().find(row => row.id === candidate.id).tag_name, request.tag);
     const sent = writes();
     assert.deepEqual(sent.filter(args => method(args) === 'DELETE'), []);
     const input = sent.find(args => args[1].startsWith('https://uploads.github.com/'))?.at(-1);
     assert.deepEqual(sent, [
-      ['api', 'repos/nisavid/impeccable/releases', '--method', 'POST', '-f', 'tag_name=repack-v4.10.0', '-f', 'name=repack-v4.10.0', '-F', 'draft=true', '-F', 'prerelease=false'],
+      ['api', 'repos/nisavid/impeccable/releases', '--method', 'POST', '-f', 'tag_name=repack-v4.10.0', '-f', 'name=Impeccable 4.10.0', '-F', 'draft=true', '-F', 'prerelease=false'],
       ['api', `https://uploads.github.com/repos/nisavid/impeccable/releases/${candidate.id}/assets?name=asset.zip`, '--method', 'POST', '-H', 'Content-Type: application/octet-stream', '--input', input],
-      ['api', `repos/nisavid/impeccable/releases/${candidate.id}`, '--method', 'PATCH', '-F', 'draft=false'],
+      ['api', `repos/nisavid/impeccable/releases/${candidate.id}`, '--method', 'PATCH', '-f', 'tag_name=repack-v4.10.0', '-F', 'draft=false'],
     ]);
     assert.deepEqual(state().map(row => row.id).sort(), [earlier.id, candidate.id].sort());
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }

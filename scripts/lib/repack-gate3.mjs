@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { prepareMarketplace, completeMarketplace } from './repack-marketplace-review.mjs';
+import { releaseTitle } from './repack-release-identity.mjs';
 // Offline state-machine prototype. The adapter must hold an independently
 // verified exclusive release boundary throughout this call. No production
 // adapter is provided; this module alone cannot establish that boundary.
@@ -17,6 +18,7 @@ export async function createReleaseTag(adapter, request) {
 
 export async function gate3(adapter, request, bytes, { createTag = true } = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || !request?.candidate || !/^repack-v[0-9A-Za-z.+-]+$/.test(request.tag) || !/^[a-f0-9]{40}$/.test(request.commit) || !request.assetName) throw Error('invalid request');
+  const title = releaseTitle(request.tag);
   const checkBoundary = async () => {
     const state = await adapter.verifyBoundary(request);
     if (state?.custody !== 'held' || state?.inventory !== 'complete' || state?.candidate !== request.candidate) throw Error('release boundary unavailable');
@@ -33,15 +35,15 @@ export async function gate3(adapter, request, bytes, { createTag = true } = {}) 
   let draft = await adapter.readDraft(request.tag);
   if (draft === null) {
     await checkBoundary();
-    await adapter.createDraft({ tag: request.tag, draft: true, prerelease: false });
+    await adapter.createDraft({ tag: request.tag, title, draft: true, prerelease: false });
     draft = await adapter.readDraft(request.tag);
   } else if ((await checkBoundary()).attemptSettled !== true) throw Error('custody or prior attempt not settled');
-  if (!Number.isSafeInteger(draft?.id) || draft?.tag !== request.tag || draft?.draft !== true || draft?.prerelease !== false) throw Error('draft conflict or failed readback');
+  if (!Number.isSafeInteger(draft?.id) || draft?.tag !== request.tag || draft?.title !== title || draft?.draft !== true || draft?.prerelease !== false) throw Error('draft conflict or failed readback');
   let asset = await adapter.readAssetObservation(request.assetName);
   if (asset === null) {
     await checkBoundary();
     const currentDraft = await adapter.readDraft(request.tag);
-    if (currentDraft?.id !== draft.id || currentDraft?.tag !== request.tag || currentDraft?.draft !== true || currentDraft?.prerelease !== false) throw Error('draft changed before upload');
+    if (currentDraft?.id !== draft.id || currentDraft?.tag !== request.tag || currentDraft?.title !== title || currentDraft?.draft !== true || currentDraft?.prerelease !== false) throw Error('draft changed before upload');
     if (await adapter.readTag(request.tag) !== request.commit) throw Error('tag changed before upload');
     await adapter.uploadAsset(draft.id, bytes);
     asset = await adapter.readAssetObservation(request.assetName);
@@ -52,7 +54,7 @@ export async function gate3(adapter, request, bytes, { createTag = true } = {}) 
   await checkBoundary();
   if (await adapter.readTag(request.tag) !== request.commit) throw Error('tag changed');
   const finalDraft = await adapter.readDraft(request.tag);
-  if (finalDraft?.id !== draft.id || finalDraft?.tag !== request.tag || finalDraft?.draft !== true || finalDraft?.prerelease !== false) throw Error('draft changed');
+  if (finalDraft?.id !== draft.id || finalDraft?.tag !== request.tag || finalDraft?.title !== title || finalDraft?.draft !== true || finalDraft?.prerelease !== false) throw Error('draft changed');
   const currentAsset = await adapter.readAssetIdentity();
   if (currentAsset?.releaseId !== draft.id || currentAsset?.assetId !== assetId) throw Error('asset replaced');
   return { outcome: 'draft-verified', releaseId: draft.id, assetId };
