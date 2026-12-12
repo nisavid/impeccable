@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ENGINE_MISSING_MESSAGE, findEngineBinary } from './lib/engine-bin.mjs';
-import { fixture, file, json, repin, source, stageSources } from './lib/repack-fixture.mjs';
+import { fixture, file, json, literalOrigins, repin, source, stageSources } from './lib/repack-fixture.mjs';
 
 test('builds byte-identical portable and marketplace payloads preserving upstream files and hooks', () => {
   const input = fixture();
@@ -39,10 +39,11 @@ function runtimePackage(t) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'impeccable-repack-runtime-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const output = path.join(root, 'generated candidate');
+  const launcherBytes = readFileSync(new URL('../skill/scripts/impeccable', import.meta.url));
   const input = fixture(files => {
     const launcher = files.find(file => file.name === 'scripts/impeccable');
-    launcher.bytes = readFileSync(new URL('../skill/scripts/impeccable', import.meta.url));
-  }, ['https://github.com', 'https://impeccable.style']);
+    launcher.bytes = launcherBytes;
+  }, literalOrigins(launcherBytes));
   writeCandidate(input, output);
   const pluginRoot = path.join(output, 'marketplace/plugins/impeccable');
   const skill = path.join(pluginRoot, 'skills/impeccable');
@@ -77,6 +78,23 @@ function runtimePackage(t) {
 
 const noPosixShell = process.platform === 'win32' ? 'POSIX launcher and hook commands require /bin/sh' : false;
 
+// True when `tail` holds only the launcher's OPENAI_PLUGIN_* notes, each with at
+// most one blank separator line before it.
+function holdsOnlyPluginNotes(tail) {
+  const note = /^OPENAI_PLUGIN_[A-Z_]+:/;
+  const lines = tail === '' ? [] : tail.replace(/\n$/, '').split('\n');
+  return lines.every((line, i) => note.test(line) || (line === '' && note.test(lines[i + 1] ?? '')));
+}
+
+test('accepts only launcher notes after the engine output', () => {
+  for (const tail of ['', '\nOPENAI_PLUGIN_WEB: x\n', 'OPENAI_PLUGIN_A: a\n\nOPENAI_PLUGIN_B: b\n']) {
+    assert.ok(holdsOnlyPluginNotes(tail), JSON.stringify(tail));
+  }
+  for (const tail of ['\n', '\n\nOPENAI_PLUGIN_A: a\n', 'OPENAI_PLUGIN_A: a\n\n', 'junk\n', 'OPENAI_PLUGIN_A: a\njunk\n']) {
+    assert.ok(!holdsOnlyPluginNotes(tail), JSON.stringify(tail));
+  }
+});
+
 test('runs the generated POSIX launcher and both relocated hooks outside the package', { skip: noPosixShell }, t => {
   const { root, cwd, skill, launcher, env, run, hooks } = runtimePackage(t);
   const engine = path.join(root, 'fixture engine');
@@ -87,7 +105,12 @@ if [ "$1" = hook ]; then cat; fi
 `, { mode: 0o755 });
   const engineEnv = { ...env, IMPECCABLE_BIN: engine };
   const output = (...args) => [engine, cwd, skill, launcher, ...args, ''].join('\n');
-  assert.equal(run(launcher, ['context', 'two words'], { env: engineEnv }).stdout, output('context', 'two words'));
+  // In a Codex plugin layout the launcher may append its own OPENAI_PLUGIN_* note after
+  // the engine's `context` output; the relocation under test is the engine's part.
+  const context = run(launcher, ['context', 'two words'], { env: engineEnv }).stdout;
+  assert.ok(context.startsWith(output('context', 'two words')), 'the relocated launcher should hand the engine the same arguments and paths');
+  const tail = context.slice(output('context', 'two words').length);
+  assert.ok(holdsOnlyPluginNotes(tail), `unexpected output after the engine's: ${JSON.stringify(tail)}`);
 
   const postToolUse = {
     hook_event_name: 'PostToolUse', session_id: 'fixture', cwd,
@@ -247,6 +270,17 @@ test('requires complete signed support tree and reviewed hook and runtime enroll
   runtime.policy.executableFiles = [];
   runtime.reservation.binding.inputsSha256 = sha256(json({ pin: runtime.pin, policy: runtime.policy }));
   assert.throws(() => buildCandidate(runtime), /executable inventory/);
+});
+
+test('the in-tree launcher enrolls only the origins it holds and fails closed on one more', () => {
+  const launcherBytes = readFileSync(new URL('../skill/scripts/impeccable', import.meta.url));
+  const enrolled = literalOrigins(launcherBytes);
+  assert.ok(enrolled.length > 0, 'the launcher should hold at least one literal origin');
+  const withLauncher = bytes => fixture(files => {
+    files.find(entry => entry.name === 'scripts/impeccable').bytes = bytes;
+  }, enrolled);
+  assert.doesNotThrow(() => buildCandidate(withLauncher(launcherBytes)));
+  assert.throws(() => buildCandidate(withLauncher(Buffer.concat([launcherBytes, Buffer.from('\n# https://added-origin.example\n')]))), /literal runtime origins changed/);
 });
 
 test('rejects runtime inventory changes, new literal origins and nested skills', () => {
