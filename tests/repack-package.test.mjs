@@ -78,6 +78,23 @@ function runtimePackage(t) {
 
 const noPosixShell = process.platform === 'win32' ? 'POSIX launcher and hook commands require /bin/sh' : false;
 
+// True when `tail` holds only the launcher's OPENAI_PLUGIN_* notes, each with at
+// most one blank separator line before it.
+function holdsOnlyPluginNotes(tail) {
+  const note = /^OPENAI_PLUGIN_[A-Z_]+:/;
+  const lines = tail === '' ? [] : tail.replace(/\n$/, '').split('\n');
+  return lines.every((line, i) => note.test(line) || (line === '' && note.test(lines[i + 1] ?? '')));
+}
+
+test('accepts only launcher notes after the engine output', () => {
+  for (const tail of ['', '\nOPENAI_PLUGIN_WEB: x\n', 'OPENAI_PLUGIN_A: a\n\nOPENAI_PLUGIN_B: b\n']) {
+    assert.ok(holdsOnlyPluginNotes(tail), JSON.stringify(tail));
+  }
+  for (const tail of ['\n', '\n\nOPENAI_PLUGIN_A: a\n', 'OPENAI_PLUGIN_A: a\n\n', 'junk\n', 'OPENAI_PLUGIN_A: a\njunk\n']) {
+    assert.ok(!holdsOnlyPluginNotes(tail), JSON.stringify(tail));
+  }
+});
+
 test('runs the generated POSIX launcher and both relocated hooks outside the package', { skip: noPosixShell }, t => {
   const { root, cwd, skill, launcher, env, run, hooks } = runtimePackage(t);
   const engine = path.join(root, 'fixture engine');
@@ -93,8 +110,7 @@ if [ "$1" = hook ]; then cat; fi
   const context = run(launcher, ['context', 'two words'], { env: engineEnv }).stdout;
   assert.ok(context.startsWith(output('context', 'two words')), 'the relocated launcher should hand the engine the same arguments and paths');
   const tail = context.slice(output('context', 'two words').length);
-  const noteLines = tail === '' ? [] : tail.replace(/\n$/, '').split('\n');
-  assert.ok(noteLines.every(line => /^OPENAI_PLUGIN_[A-Z_]+:/.test(line)), `unexpected output after the engine's: ${JSON.stringify(tail)}`);
+  assert.ok(holdsOnlyPluginNotes(tail), `unexpected output after the engine's: ${JSON.stringify(tail)}`);
 
   const postToolUse = {
     hook_event_name: 'PostToolUse', session_id: 'fixture', cwd,
