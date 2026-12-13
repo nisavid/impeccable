@@ -8,13 +8,15 @@
  * platform packages.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { checkEngineRelease, recordEngineChecksums } from '../scripts/check-engine-release.mjs';
+process.env.IMPECCABLE_RELEASE_CHECK_RETRY_MS = '5';
+const { checkEngineRelease, recordEngineChecksums } = await import('../scripts/check-engine-release.mjs');
 import { ENGINE_TARGETS, assetName, binaryPath, currentTarget, fetchEngine } from '../scripts/fetch-engine.mjs';
 
 const VERSION = '9.9.9';
@@ -23,9 +25,20 @@ const digest = (body) => createHash('sha256').update(body).digest('hex');
 
 let server;
 let base;
+// When set, the first request for each path answers 503 (a release CDN outage).
+let flakyOnce = null;
+// Paths whose next request answers 503 once.
+const failOnce = new Set();
 
 before(async () => {
   server = http.createServer((req, res) => {
+    const flaky = flakyOnce && !flakyOnce.has(req.url);
+    if (flaky) flakyOnce.add(req.url);
+    if (failOnce.delete(req.url) || flaky) {
+      res.writeHead(503);
+      res.end('');
+      return;
+    }
     if (req.url.startsWith('/npm/@impeccable%2fcli-') && req.url.endsWith(`/${VERSION}`)) {
       res.writeHead(200);
       res.end('{}');
@@ -67,6 +80,15 @@ describe('engine checksum manifest', () => {
       [...bodies].map(([asset, body]) => `${VERSION} ${asset} ${digest(body)}`).sort(),
     );
     assert.deepEqual(await check(root), { ok: true, version: VERSION, base, missing: [] });
+  });
+
+  // Catches: a single failed download of a published asset reported it missing.
+  it('counts an asset whose first download fails as published', async () => {
+    const { root } = stageRoot();
+    await recordEngineChecksums({ version: VERSION, base, root });
+    for (const asset of bodies.keys()) for (const name of [asset, `${asset}.sha256`]) failOnce.add(`/engine-v${VERSION}/${name}`);
+    assert.deepEqual(await check(root), { ok: true, version: VERSION, base, missing: [] });
+    assert.equal(failOnce.size, 0);
   });
 
   it('reports a line that no longer matches the release sidecar', async () => {
@@ -119,4 +141,45 @@ describe('fetch-engine verification', () => {
       assert.equal(fs.existsSync(dest), false);
     });
   }
+});
+
+describe('transient release download failures', () => {
+  it('retries a 503 instead of reporting the asset missing', async () => {
+    // Catches: a CDN blip (GitHub answered 504 for hours on 8 Nov 2026) failing CI as "release incomplete".
+    const { root } = stageRoot();
+    await recordEngineChecksums({ version: VERSION, base, root });
+    flakyOnce = new Set();
+    try {
+      const result = await check(root);
+      assert.deepEqual(result.missing, []);
+      assert.ok(flakyOnce.size > 0, 'the server answered 503 first');
+    } finally {
+      flakyOnce = null;
+    }
+  });
+});
+
+describe('CLI entrypoint guard', () => {
+  it('runs main() when invoked via a relative path inside a directory with spaces', () => {
+    // Catches the old `import.meta.url === file://${process.argv[1]}` bug, which
+    // silently exited 0 without running on Windows paths or paths with spaces.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable check release '));
+    try {
+      const scriptsDir = path.join(root, 'scripts');
+      fs.mkdirSync(scriptsDir, { recursive: true });
+      for (const file of ['check-engine-release.mjs', 'fetch-engine.mjs']) {
+        fs.copyFileSync(path.resolve('scripts', file), path.join(scriptsDir, file));
+      }
+      // No ENGINE_VERSION in this scratch root, so main() fails locally without
+      // touching the network; if the entrypoint guard fails, Node exits 0 silently.
+      const res = spawnSync(process.execPath, ['scripts/check-engine-release.mjs'], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+      assert.notEqual(res.status, 0, 'entrypoint must invoke main() instead of exiting 0 silently');
+      assert.match(res.stderr, /check-engine-release:/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -14,7 +14,7 @@ Last verified: 2026-04-28 (subagent landscape spot-checked 2026-06-28; Mistral V
 | Harness | Docs URL |
 |---------|----------|
 | Claude Code | https://code.claude.com/docs/en/skills |
-| Cursor | https://cursor.com/docs/context/skills |
+| Grok Build | https://docs.x.ai/build/overview |
 | DeepSeek Harness | https://github.com/deepseek-ai/deepseek-harness |
 | Gemini CLI | https://geminicli.com/docs/cli/skills/ |
 | Codex CLI | https://developers.openai.com/codex/skills |
@@ -27,7 +27,7 @@ Last verified: 2026-04-28 (subagent landscape spot-checked 2026-06-28; Mistral V
 | Trae | TBD (no official skills docs found yet) |
 | Rovo Dev | https://support.atlassian.com/rovo/docs/extend-rovo-dev-cli-with-agent-skills |
 | Mistral Vibe | https://docs.mistral.ai/vibe/code/cli/skills |
-| Grok Build | https://docs.x.ai/build/features/skills-plugins-marketplaces |
+| Grok Build TUI | https://docs.x.ai/build/features/skills-plugins-marketplaces |
 | Hermes Agent | https://hermes-agent.nousresearch.com/docs/ |
 | Antigravity | https://antigravity.google/docs/skills |
 | Devin | https://docs.devin.ai/cli/extensibility/skills/overview |
@@ -42,7 +42,7 @@ Provider-specific extensions beyond the spec: `user-invocable`, `argument-hint`,
 
 Fields marked with * are spec-standard. Others are provider extensions.
 
-| Field | Claude Code | Cursor | Gemini | Codex | Copilot | Grok | Hermes | Kiro | OpenCode | Pi | Qoder | Rovo Dev | Mistral Vibe | Antigravity | DSH |
+| Field | Claude Code | Grok Build | Gemini | Codex | Copilot | Grok TUI | Hermes | Kiro | OpenCode | Pi | Qoder | Rovo Dev | Mistral Vibe | Antigravity | DSH |
 |-------|:-----------:|:------:|:------:|:-----:|:-------:|:----:|:------:|:----:|:--------:|:--:|:-----:|:--------:|:------------:|:-----------:|:------:|
 | `name`* | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | `description`* | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
@@ -71,16 +71,17 @@ Notes:
 - DeepSeek Harness parses the Agent Skills frontmatter and requires `name` and `description`; it reads `metadata`, `user-invocable`, and `disable-model-invocation`. Spec fields it does not consume (`license`, `compatibility`, `allowed-tools`) and Claude-style extensions (`argument-hint`, `model`, `effort`, `context`, `agent`, `hooks`) are silently ignored. Hooks are in-process plugins configured via cordis.yml, not on-disk manifests, so there is no hook surface to install. Subagents exist but are composed from preset config, not an on-disk skill-adjacent format. Verified against the [filesystem skill provider](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md).
 - Oh My Pi supports standard Agent Skills frontmatter fields and `disable-model-invocation`; other harness-specific extensions are ignored.
 - Devin's skill frontmatter carries `name`, `description`, `argument-hint`, `allowed-tools`, `triggers`, `model`, `subagent`, `agent`, and `permissions` (the last four are documented for the CLI). It has no `user-invocable`; `triggers` defaults to user and model, so Impeccable omits it. The CLI docs describe `allowed-tools` as an auto-approve list and the web docs as a restriction, and Impeccable's Claude-syntax entries match no Devin tool (`read`, `grep`, `glob`, `exec`), so Impeccable omits it too. The CLI has lifecycle hooks (`.devin/hooks.v1.json`, plus Claude-format hooks read from `.claude/settings.json`) and subagent profiles (`.devin/agents/`, `.agents/agents/`, `~/.config/devin/agents/`, same frontmatter as skills with Devin tool names); Impeccable targets neither yet, so Devin gets the skill without an edit hook and runs the agent roles inline from `reference/degraded/`. Verified 2026-10-26 against the bundled docs of Devin CLI 3000.11.205 and [docs.devin.ai](https://docs.devin.ai/cli/extensibility/skills/overview).
+- Muse (Meta's personal AI agent) reads `name` and `description` from SKILL.md frontmatter in `~/workspace/custom-skills/<name>/`; it has no dot-dir config folder and reads `~/AGENTS.md` for operating instructions. Consumer Muse exposes no native lifecycle hooks or subagent file format an installer can emit, so Impeccable ships the skill alone (version under `metadata`, like Codex) and the agent roles run inline from `reference/degraded/`. Sources for this layout are community, not Meta: Meta publishes no documentation for custom Muse skills (its [Help Center](https://www.meta.com/help/superintelligence/2797651547267109/) states skills are built-in and Meta-developed, with no install step). The `~/workspace/custom-skills/<name>/SKILL.md` layout is documented by a [mirror of a real Muse home](https://github.com/nyanshiba/muse-tan/commit/48ba47e43ce130cafc4c1998a9cb7696f82bb388) and community installers ([Skill Harbor](https://theskillharbor.com/connect/), [Git-FED](https://github.com/Git-FED/MuseAi-Skill-video-editing)); `~/AGENTS.md` and the home working directory come from a [published copy of Muse's system prompt](https://davidjette.github.io/muse-system-prompt/muse-system-prompt-2026-09-30.pdf) (a community-hosted copy, not Meta-confirmed); and the lack of native lifecycle hooks for installers is described in [Kata's harness notes](https://www.katatracker.com/docs/workflows/agents/#hookless-harnesses).
 - Unknown fields are silently ignored by all harnesses.
 
 ## Hook surface used by Impeccable
 
 | Harness | Edit hook | Startup hook | Manifest location | Notes |
 |---------|:---------:|:------------:|-------------------|-------|
-| Claude Code | Yes (`PostToolUse`) | No | `.claude/settings.json` | Project-local settings entry installed by `npx impeccable skills install/update`. Runs `.claude/skills/impeccable/scripts/hook.mjs`. |
-| Codex CLI | Yes (`PostToolUse`) | No | `.codex/hooks.json` | Project-local manifest installed with the `.agents/skills/impeccable` payload. Runs `.agents/skills/impeccable/scripts/hook.mjs` from the git root. Requires normal `/hooks` trust approval. |
-| Cursor | Yes (`preToolUse`) | No | `.cursor/hooks.json` | Project-level manifest installed with `.cursor/skills/impeccable`. Runs `hook-before-edit.mjs` to block bad proposed writes before they land. Reloads on save; restart Cursor if hooks do not pick up. |
-| Grok Build | Yes (`PostToolUse`) | No | `.grok/hooks/impeccable.json` | Project-local manifest installed with `.grok/skills/impeccable`. Claude-compatible matchers (`Edit\|Write\|MultiEdit`) alias to Grok `search_replace`. PostToolUse runs the scan and warms the session cache; Grok ignores that stdout. Stop `additionalContext` is the user-visible pass. Ignore Grok's observe-only Stop with `reason: "shutdown"`. Requires `/hooks-trust` or `--trust`. Plugin installs use `plugin/hooks/hooks.json` with `${CLAUDE_PLUGIN_ROOT}` (aliased to `GROK_PLUGIN_ROOT`). |
+| Claude Code | Yes (`PostToolUse`) | No | `.claude/settings.json` | Project-local settings entry installed by `npx impeccable skills install/update`. Runs the launcher's `hook` verb (`.claude/skills/impeccable/scripts/impeccable hook`). |
+| Codex CLI | Yes (`PostToolUse`) | No | `.codex/hooks.json` | Project-local manifest installed with the `.agents/skills/impeccable` payload. Runs the launcher's `hook` verb (`.agents/skills/impeccable/scripts/impeccable hook`) from the git root. Requires normal `/hooks` trust approval. |
+| Grok Build | Yes (`postToolUse`) | No | `.cursor/hooks.json` | Project-level manifest installed with `.cursor/skills/impeccable`. Runs the launcher's `hook` verb after each `Write` and returns findings as `additional_context`; no Stop pass. Reloads on save; restart Grok Build if hooks do not pick up. |
+| Grok Build TUI | Yes (`PostToolUse`) | No | `.grok/hooks/impeccable.json` | Project-local manifest installed with `.grok/skills/impeccable`. Claude-compatible matchers (`Edit\|Write\|MultiEdit`) alias to Grok `search_replace`. PostToolUse runs the scan and warms the session cache; Grok ignores that stdout. Stop `additionalContext` is the user-visible pass. Ignore Grok's observe-only Stop with `reason: "shutdown"`. Requires `/hooks-trust` or `--trust`. Plugin installs use `plugin/hooks/hooks.json` with `${CLAUDE_PLUGIN_ROOT}` (aliased to `GROK_PLUGIN_ROOT`). |
 | Hermes Agent | Yes (`transform_tool_result` plugin hook) | No | `~/.hermes/plugins/impeccable-design-hook/` | A Python plugin, not a manifest: it runs the skill's launcher on `write_file` / `patch` results and runs the Stop deep pass from `pre_verify`. Plugins are an opt-in allow-list, so enable it once with `hermes plugins enable impeccable-design-hook`. |
 | Oh My Pi | No | No | n/a | Runtime hooks use `pi-extension`; no `hooks.json` manifest surface. |
 | Devin | No | No | n/a | Devin CLI discovers `.devin/hooks.v1.json` and Claude-format `.claude/settings.json` hooks; Impeccable does not install a Devin manifest yet. |
@@ -91,7 +92,7 @@ Notes:
 | Harness | Native directory | Also reads |
 |---------|-----------------|------------|
 | Claude Code | `.claude/skills/` | - |
-| Cursor | `.cursor/skills/` | `.agents/skills/`, `.claude/skills/` |
+| Grok Build | `.cursor/skills/` | `.agents/skills/`, `.claude/skills/` |
 | DeepSeek Harness | `.dsh/skills/` (project), `~/.dsh/skills/` (global; `$DSH_HOME/skills` when set) | `.agents/skills/` (project), `~/.agents/skills/` (global) |
 | Gemini CLI | `.gemini/skills/` | `.agents/skills/` |
 | Codex CLI | `.agents/skills/` (primary) | - |
@@ -106,10 +107,11 @@ Notes:
 | Trae International | `.trae/skills/` | TBD |
 | Rovo Dev | `.rovodev/skills/` | `~/.rovodev/skills/` (user-level) |
 | Mistral Vibe | `.vibe/skills/` (project), `~/.vibe/skills/` (global) | `.agents/skills/` (project), `~/.agents/skills/` (global) |
-| Grok Build | `.grok/skills/` (project), `~/.grok/skills/` (global) | `.agents/skills/`, `.claude/skills/`, `.cursor/skills/` (Claude/Cursor compat, configurable) |
+| Grok Build TUI | `.grok/skills/` (project), `~/.grok/skills/` (global) | `.agents/skills/`, `.claude/skills/`, `.cursor/skills/` (Claude/Grok Build compat, configurable) |
 | Hermes Agent | `.hermes/skills/` (project), `~/.hermes/skills/` (global) | `skills.external_dirs` config (no automatic `.agents/skills/` fallback) |
 | Antigravity | `.agent/skills/` (project), `~/.gemini/config/skills/` (global) | `.agents/skills/` (project), `~/.agents/skills/` (global) |
 | Devin | `.devin/skills/` (project), `~/.config/devin/skills/` (global, shared by CLI and Desktop; `%APPDATA%\devin\skills\` on Windows) | `.agents/skills/` and `.cognition/skills/` (project), `~/.agents/skills/` and `~/.config/cognition/skills/` (global), `.windsurf/skills/` (legacy), `~/.codeium/windsurf/skills/` (Desktop legacy global). The CLI also imports `.claude/skills/`, `.cursor/skills/`, and `.github/skills/` through `read_config_from`; Devin web scans `.github/skills/`, `.claude/skills/`, `.cognition/skills/`, and `.windsurf/skills/` |
+| Muse | `~/workspace/custom-skills/` (user-level only; no project skills folder) | - |
 
 All harnesses support the `{skill-name}/SKILL.md` directory structure with optional `reference/`, `scripts/`, and `assets/` subdirectories.
 
@@ -117,14 +119,14 @@ All harnesses support the `{skill-name}/SKILL.md` directory structure with optio
 
 > **Scope:** this table is **where Impeccable emits native subagent files**, not a
 > map of which harnesses support subagents. Subagents are broadly supported now:
-> Cursor (auto-delegation + `/name` invocation, https://cursor.com/docs/subagents),
+> Grok Build (formerly Cursor; auto-delegation + `/name` invocation),
 > GitHub Copilot, and Google Antigravity ship them too. Impeccable only writes
 > native files where there is a stable, documented on-disk format to target.
 
 | Harness | Native directory | File format |
 |---------|------------------|-------------|
 | Claude Code | `.claude/agents/` (installed plugin) | Markdown with YAML frontmatter |
-| Grok Build | `.grok/agents/` (project) and plugin `agents/` | Markdown with YAML frontmatter (Claude-compatible) |
+| Grok Build TUI | `.grok/agents/` (project) and plugin `agents/` | Markdown with YAML frontmatter (Claude-compatible) |
 | Codex CLI | `<skill>/agents/` (nested, auto-discovered) | TOML |
 
 Impeccable keeps canonical agent prompts under `skill/agents/` and emits provider-native files only for harnesses with a documented on-disk subagent format. Claude reads its agents from the installed plugin; Grok reads the same markdown agents from the plugin package and from project `.grok/agents/`; Codex auto-discovers the TOML bundled inside the installed skill's own `agents/` folder, so the normal skills install carries it with no separate sidecar.
@@ -134,9 +136,9 @@ Impeccable keeps canonical agent prompts under `skill/agents/` and emits provide
 | Harness | Who can spawn a subagent |
 |---------|--------------------------|
 | Claude Code | Programmatically, from within the skill/agent flow. |
-| Grok Build | Programmatically via `spawn_subagent` (built-in types plus project/user agents under `.grok/agents/`). |
+| Grok Build TUI | Programmatically via `spawn_subagent` (built-in types plus project/user agents under `.grok/agents/`). |
 | Codex CLI | Only if the user has allowed sub-agents / parallel work; otherwise the skill must ask once, then stop (see `skill/reference/critique.md` `<codex>` gate). |
-| Cursor | Agent-chosen: auto-delegated by the Agent, or user-invoked via `/name`. Not reliably skill-spawnable. |
+| Grok Build | Agent-chosen: auto-delegated by the Agent, or user-invoked via `/name`. Not reliably skill-spawnable. |
 | Others | Varies; treat as unavailable unless verified, and degrade loudly. |
 
 ## Placeholder / Variable Substitution

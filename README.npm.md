@@ -1,13 +1,13 @@
 # Impeccable CLI
 
-Detect UI anti-patterns and design quality issues from the command line, and install the Impeccable design skill into your AI coding harness. The detector scans HTML, CSS, JSX, TSX, Vue, and Svelte files for 62 deterministic rules, including AI-generated UI tells, accessibility violations, and general design quality problems.
+Impeccable is the bar for what you ship when you build with AI agents. This CLI installs the Impeccable skill into your coding agent, and its detector scans HTML, CSS, JSX, TSX, Vue, and Svelte files for 62 deterministic rules, including AI-generated UI tells, accessibility violations, and general design quality problems.
 
 The npm package is a small launcher. It runs the `impeccable` engine binary for your platform, installed alongside it as an optional dependency (`@impeccable/cli-<os>-<arch>`), and falls back to a per-user cache or a one-time download when that package is missing.
 
 ## Quick Start
 
 ```bash
-# Install skills into your AI harness (Claude, Cursor, Gemini, etc.)
+# Set up: installs skills into your AI harness (Claude, Grok Build, Gemini, etc.). No account needed.
 npx impeccable install
 
 # Non-interactive install for a specific scope
@@ -39,9 +39,17 @@ npx impeccable detect --json src/
 
 # GitHub Actions annotations
 npx impeccable detect --github src/
+
+# SARIF 2.1.0 for GitHub code scanning, GitLab, or Azure DevOps
+npx impeccable detect --sarif src/ > impeccable.sarif
+
 # Catalog of detector rules (no scan)
 npx impeccable detect --list-rules
+# Inline ignore comments that no longer waive a finding
+npx impeccable detect --report-unused-ignores src/
 ```
+
+Upload that log with `github/codeql-action/upload-sarif` (`sarif_file: impeccable.sarif`, and `category: impeccable` so it sits beside CodeQL); the job needs `security-events: write`. Write it with `npx impeccable detect --sarif src/ > impeccable.sarif || test $? -eq 2` so findings (exit `2`) still upload while an unscannable target (exit `1`) fails the step; that log also says `executionSuccessful: false`. A clean scan still writes a log with an empty `results` array, which is what closes alerts that were fixed. `partialFingerprints.primaryLocationLineHash` is left unset; the upload action fills it.
 
 `npx impeccable skills <command>` is the legacy namespace and still works.
 
@@ -70,7 +78,7 @@ npx impeccable detect --list-rules
 - `1`: at least one requested target could not be scanned
 - `2`: scan completed with primary findings
 
-Operational failure takes precedence when a multi-target scan is partial. In JSON mode, stdout remains a findings array and diagnostics are written to stderr. With `--github`, stdout is one GitHub Actions annotation per finding; GitHub displays at most 10 annotations of each type per step and 50 per job, and the rest stay in the log.
+Operational failure takes precedence when a multi-target scan is partial. In JSON mode, stdout remains a findings array and diagnostics are written to stderr. With `--github`, stdout is one GitHub Actions annotation per finding; GitHub displays at most 10 annotations of each type per step and 50 per job, and the rest stay in the log. With `--sarif`, stdout is one SARIF 2.1.0 log, including a clean scan.
 
 ## Options
 
@@ -79,7 +87,10 @@ impeccable detect [options] [file-or-dir-or-url...]
 
   --json        Output findings as JSON
   --github      Write GitHub Actions annotations for each finding
+  --sarif       Write a SARIF 2.1.0 log for code scanning
   --list-rules  Print the detector rule catalog and exit
+  --report-unused-ignores
+                Report inline ignore comments that waived no finding
   --scope       Only report rules in a design domain (type, layout)
   --help        Show help
 ```
@@ -94,7 +105,7 @@ Binary lookup order: `IMPECCABLE_BIN`, the platform package, `~/.impeccable/bin/
 
 ## Part of Impeccable
 
-This CLI is part of [Impeccable](https://impeccable.style), a cross-provider design skill pack for AI-powered development tools. The full suite includes 24 commands for Claude, Cursor, GitHub Copilot, Gemini, Codex, Hermes Agent, Veto, and more.
+This CLI is part of [Impeccable](https://impeccable.style), a cross-provider design skill pack for AI-powered development tools. The full suite includes 24 commands for Claude, Grok Build, GitHub Copilot, Gemini, Codex, Hermes Agent, Veto, and more.
 
 ## License
 

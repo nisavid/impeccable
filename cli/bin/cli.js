@@ -33,6 +33,11 @@ const MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '
 const STAMP = `${CACHED}.verified`;
 
 function exists(p) { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } }
+function runnable(p) {
+  if (!exists(p)) return false;
+  if (OS === 'windows') return true;
+  try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
+}
 // A stamp counts only while it holds an accepted digest and the binary's size,
 // and the binary has not changed since it was written.
 function stampValid(accepted) {
@@ -65,7 +70,18 @@ async function download() {
     throw new Error(`no checksum for engine ${VERSION} (${ASSET}) in ${MANIFEST}; refusing the unverified download`);
   }
   const res = await fetch(URL, { redirect: 'follow' });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    if (res.status >= 500 && res.status < 600) {
+      const host = new globalThis.URL(res.url).hostname;
+      const github = host === 'github.com' || host.endsWith('.github.com')
+        || host === 'githubusercontent.com' || host.endsWith('.githubusercontent.com');
+      const detail = github
+        ? `GitHub's downloads are failing right now (HTTP ${res.status} from ${host}). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered.`
+        : `${host} is failing right now (HTTP ${res.status}), a server error on ${host}'s side. Try again later.`;
+      process.stderr.write(`impeccable: could not download engine ${VERSION}: ${detail}\n`);
+    }
+    return null;
+  }
   const buf = Buffer.from(await res.arrayBuffer());
   if (createHash('sha256').update(buf).digest('hex') !== expected) {
     throw new Error(`checksum mismatch downloading ${URL}`);
@@ -84,7 +100,11 @@ async function download() {
 }
 async function locate() {
   const envBin = process.env.IMPECCABLE_BIN;
-  if (exists(envBin)) return envBin;
+  if (envBin) {
+    if (runnable(envBin)) return envBin;
+    process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin} but it is not executable; refusing to fall back\n`);
+    process.exit(127);
+  }
   const fromPkg = fromPackage();
   if (exists(fromPkg)) return fromPkg;
   if (exists(CACHED)) {
@@ -118,9 +138,15 @@ if (!bin) {
   );
   process.exit(127);
 }
+// How the binary spells itself in the commands it prints. A package published
+// to the beta dist-tag names its own version, because plain `npx impeccable`
+// runs the stable package, which may not have the verb at all. Not `@beta`:
+// promotion moves `latest` to this same tarball, publishConfig and all, and a
+// stable install must never send its commands to whatever beta ships next.
+const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
-  env: { IMPECCABLE_SELF: 'npx impeccable', ...process.env },
+  env: { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version },
 });
 if (result.error) {
   process.stderr.write(`impeccable: failed to run ${bin}: ${result.error.message}\n`);

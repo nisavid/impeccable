@@ -19,7 +19,7 @@ use impeccable_detect::config::{
 pub use impeccable_detect::config::{
     match_configured_extension, merge_extensions, normalize_extension_entries, ExtensionEntry,
 };
-use impeccable_detect::design_system::{load_design_system_for_cwd, resolve_design_md_path, DesignSystem};
+use impeccable_detect::design_system::{load_design_system_for_cwd, resolve_design_md_path, resolve_design_sidecar_path, DesignSystem};
 use impeccable_detect::detect_text::{detect_text, TextOptions};
 use impeccable_detect::engines::{HtmlEngine, ScanOptions};
 use once_cell::sync::Lazy;
@@ -37,6 +37,48 @@ pub const ALLOWED_EXTS: &[&str] = &[
     ".tsx", ".jsx", ".html", ".htm", ".vue", ".svelte", ".astro", ".css", ".scss", ".sass",
     ".less", ".ts", ".js",
 ];
+
+/// Plain scripts: mostly not UI (a server, a CLI, a config file), so the hook
+/// scans them only in a project that uses Impeccable (#1237). Markup, style
+/// and component files are UI wherever they are.
+pub const PLAIN_SCRIPT_EXTS: &[&str] = &[".ts", ".js"];
+
+/// Whether `root` uses Impeccable: a PRODUCT.md or DESIGN.md where context
+/// resolution looks (the root, `.agents/context`, `docs`), or an `.impeccable`
+/// folder, at `root` or at the project and repo roots context resolution
+/// inherits from (a monorepo app with its own package.json takes the
+/// workspace root's DESIGN.md). A few stats, then one project resolution,
+/// paid only for a plain script.
+pub fn uses_impeccable(root: &str, env: &HashMap<String, String>) -> bool {
+    if marks_impeccable(root) {
+        return true;
+    }
+    let project = impeccable_context::context::resolve_project(
+        root,
+        &impeccable_context::target_args::TargetOptions::default(),
+        env,
+    );
+    let inherited = [project.project_root.as_str(), project.repo_root.as_str()]
+        .into_iter()
+        .any(|dir| dir != root && marks_impeccable(dir));
+    inherited
+}
+
+fn marks_impeccable(root: &str) -> bool {
+    use impeccable_context::context::{DESIGN_NAMES, FALLBACK_DIRS, PRODUCT_NAMES};
+    if exists(&jsp::join(&[root, ".impeccable"])) {
+        return true;
+    }
+    std::iter::once(root.to_string())
+        .chain(FALLBACK_DIRS.iter().map(|d| jsp::join(&[root, d])))
+        .any(|dir| PRODUCT_NAMES.iter().chain(DESIGN_NAMES.iter()).any(|name| exists(&jsp::join(&[&dir, name]))))
+}
+
+/// False for a plain script (not claimed by a configured extension) in a
+/// project that does not use Impeccable.
+pub fn plain_script_out_of_scope(ext: &str, configured: bool, root: &str, env: &HashMap<String, String>) -> bool {
+    !configured && PLAIN_SCRIPT_EXTS.contains(&ext) && !uses_impeccable(root, env)
+}
 
 pub const ACK_EXTS: &[&str] = &[
     ".tsx", ".jsx", ".html", ".htm", ".vue", ".svelte", ".astro", ".css", ".scss", ".sass", ".less",
@@ -68,19 +110,13 @@ re!(
     .join("|")
 );
 
-// JS: GENERATED_PATH (case-insensitive).
-re!(
-    GENERATED_PATH_RE,
-    r"(?i)(?:\.generated\.[a-z]+$|\.d\.ts$|\.min\.[a-z]+$|[/\\]node_modules[/\\]|[/\\]generated[/\\]|[/\\](?:dist|build|out|\.next|\.cache|coverage)[/\\]|[/\\]?[^/\\]+\.lock(?:\.json)?$)"
-);
 
 pub fn is_sensitive_path(p: &str) -> bool {
     SENSITIVE_PATH_RE.is_match(p)
 }
 
-pub fn is_generated_path(p: &str) -> bool {
-    GENERATED_PATH_RE.is_match(p)
-}
+/// Lives in `impeccable-detect` so `detect --changed` skips the same paths.
+pub use impeccable_detect::file_system::is_generated_path;
 
 /// JS: truthy(value) — `/^(1|true|yes|on)$/i` on a string (no trim).
 pub fn truthy(value: Option<&str>) -> bool {
@@ -213,6 +249,7 @@ pub fn get_pending_path(cwd: &str) -> String {
 /// `lib/provider.mjs`: the process cwd, the environment, the command names
 /// printed in messages, and the detector engines.
 pub struct Runtime<'a> {
+    pub rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
     pub proc_cwd: String,
     pub env: HashMap<String, String>,
     /// `IMPECCABLE_COMMAND` (`/impeccable` or `$impeccable`).
@@ -239,6 +276,7 @@ impl<'a> Runtime<'a> {
         let win32 = cfg!(windows);
         let self_command = self_command_spelling(self_cmd, win32);
         Runtime {
+            rule_pack: None,
             proc_cwd,
             env,
             impeccable_command,
@@ -300,7 +338,7 @@ pub fn resolve_project_cwd(
 }
 
 /// JS: looksLikeProjectRoot(dir)
-fn looks_like_project_root(dir: &str) -> bool {
+pub fn looks_like_project_root(dir: &str) -> bool {
     [".git", "package.json", ".impeccable"]
         .iter()
         .any(|m| exists(&jsp::join(&[dir, m])))
@@ -347,7 +385,7 @@ pub fn resolve_stop_cwd(rt: &Runtime, session_cwd: &str, session_id: &str) -> St
     let mut dir = session_cwd.to_string();
     let home = rt.resolve(&[&rt.homedir()]);
     while dir != home {
-        if !touched_files(&read_cache(&dir), session_id).is_empty() {
+        if !edited_files(&read_cache(&dir), session_id).is_empty() {
             return dir;
         }
         let parent = jsp::dirname(&dir);
@@ -359,15 +397,38 @@ pub fn resolve_stop_cwd(rt: &Runtime, session_cwd: &str, session_id: &str) -> St
     session_cwd.to_string()
 }
 
+/// A project's declared platform, and the repo root a web-file check stops at.
+#[derive(Clone)]
+pub struct ProjectPlatform {
+    pub platform: Option<String>,
+    repo_root: String,
+}
+
+impl ProjectPlatform {
+    pub fn is_native(&self) -> bool {
+        is_native_platform(self.platform.as_deref())
+    }
+
+    /// Whether the hook leaves `file` alone: native source in a native
+    /// project. Web code there is still scanned, as context treats a web
+    /// target (#1644).
+    pub fn skips(&self, file: &str) -> bool {
+        self.is_native() && !impeccable_context::context::is_web_target(file, &self.repo_root)
+    }
+}
+
 /// JS: resolveProjectPlatform(cwd) — `extractPlatform(loadContext(cwd).product)`.
 /// Only the platform is observable, so this reads PRODUCT.md through the same
 /// resolution and skips loadContext's surface-brief and visual-implementation
 /// work.
-pub fn resolve_project_platform(rt: &Runtime, cwd: &str) -> Option<String> {
+pub fn resolve_project_platform(rt: &Runtime, cwd: &str) -> ProjectPlatform {
     let options = impeccable_context::target_args::TargetOptions::default();
     let resolved = impeccable_context::context::resolve_context(cwd, &options, &rt.env);
     let product = resolved.product_path.as_deref().and_then(safe_read);
-    impeccable_context::context::extract_platform(product.as_deref())
+    ProjectPlatform {
+        platform: impeccable_context::context::extract_platform(product.as_deref()),
+        repo_root: resolved.repo_root,
+    }
 }
 
 /// JS: isNativePlatform(platform)
@@ -654,11 +715,11 @@ pub fn persist_cache(rt: &Runtime, cwd: &str, cache: &Cache) -> bool {
     if std::fs::create_dir_all(jsp::dirname(&target)).is_err() {
         return false;
     }
-    std::fs::write(
-        &target,
-        serde_json::to_string(&Value::Object(cache)).unwrap_or_default(),
-    )
-    .is_ok()
+    // Write beside the target and rename, so two hook processes that save at
+    // once leave one whole cache. The shared helper keeps a symlinked cache's
+    // link and the file's permissions.
+    let body = serde_json::to_string(&Value::Object(cache)).unwrap_or_default();
+    impeccable_common::fsx::write_atomic(&target, body.as_bytes()).is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -882,9 +943,42 @@ pub fn touched_files(cache: &Cache, session_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Files THIS session actually edited (excluding companion stylesheets only
+/// co-scanned alongside another file's edit).
+pub fn edited_files(cache: &Cache, session_id: &str) -> Vec<String> {
+    sessions(cache)
+        .and_then(|s| s.get(session_id))
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("files"))
+        .and_then(Value::as_object)
+        .map(|f| {
+            f.iter()
+                .filter(|(_, entry)| {
+                    !entry
+                        .as_object()
+                        .and_then(|o| o.get("coScanned"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Marks a companion file that was co-scanned during another file's edit.
+/// Never overwrites a file this session has already edited directly.
+pub fn mark_co_scanned(cache: &mut Cache, session_id: &str, file_path: &str) {
+    let entry = ensure_file(cache, session_id, file_path);
+    if entry.get("editCount").and_then(Value::as_f64).unwrap_or(0.0) == 0.0 {
+        entry.insert("coScanned".into(), Value::Bool(true));
+    }
+}
+
 /// JS: bumpEditCount(cache, sessionId, filePath)
 pub fn bump_edit_count(cache: &mut Cache, session_id: &str, file_path: &str) -> f64 {
     let entry = ensure_file(cache, session_id, file_path);
+    entry.remove("coScanned");
     let count = entry
         .get("editCount")
         .and_then(Value::as_f64)
@@ -1015,8 +1109,9 @@ fn finding_identity(f: &Finding) -> String {
 
 /// Cache keys, index-aligned with `findings`: identity plus the occurrence
 /// among identical findings, top to bottom (identical findings on one line
-/// are one occurrence). An edit above a finding leaves its key alone, and one
-/// more identical finding on a new line adds exactly one fresh key.
+/// are one occurrence, and so is a line-less page finding with the first
+/// located copy it repeats). An edit above a finding leaves its key alone, and
+/// one more identical finding on a new line adds exactly one fresh key.
 pub fn finding_cache_keys(findings: &[Finding]) -> Vec<String> {
     let line = |i: usize| if findings[i].line.is_nan() { 0.0 } else { findings[i].line };
     let mut order: Vec<usize> = (0..findings.len()).collect();
@@ -1026,10 +1121,10 @@ pub fn finding_cache_keys(findings: &[Finding]) -> Vec<String> {
     for i in order {
         let identity = finding_identity(&findings[i]);
         let (n, last) = seen.entry(identity.clone()).or_insert((0, None));
-        if *last != Some(line(i)) {
+        if last.is_none_or(|l| l != line(i) && l != 0.0) {
             *n += 1;
-            *last = Some(line(i));
         }
+        *last = Some(line(i));
         keys[i] = format!("{identity}#{n}");
     }
     keys
@@ -1085,6 +1180,84 @@ pub fn remember_findings(
         Value::Array(unique.into_iter().map(Value::String).collect()),
     );
     ensure_session(cache, session_id).insert("updatedAt".into(), now_value());
+}
+
+/// Stable per-session finding identity: `(project_relative_file, rule, normalized_snippet)`
+/// hashed with SHA-256 so a given finding is reported at most once per session
+/// without leaking source snippets into cache files, while remaining
+/// deterministic across checkouts and temp workspaces.
+pub fn reported_finding_key(rt: &Runtime, project_cwd: &str, file_path: &str, f: &Finding) -> String {
+    use sha2::{Digest, Sha256};
+    let rel = relativize(rt, file_path, project_cwd);
+    let rule = normalize_ignore_rule(&f.antipattern);
+    let (uncounted, _) = impeccable_core::checks::rules::split_more_count(&f.snippet);
+    let snippet = collapse_ws(js::trim(&uncounted));
+    let mut h = Sha256::new();
+    h.update(rel.as_bytes());
+    h.update(b"\0");
+    h.update(rule.as_bytes());
+    h.update(b"\0");
+    h.update(snippet.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+/// Findings already reported in `session_id` (append-only for the session).
+pub fn reported_findings(cache: &Cache, session_id: &str) -> Vec<String> {
+    sessions(cache)
+        .and_then(|s| s.get(session_id))
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("reportedFindings"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().map(js_string).collect())
+        .unwrap_or_default()
+}
+
+/// Appends newly reported finding keys to `cache.sessions[session_id].reportedFindings`.
+pub fn record_reported_findings(cache: &mut Cache, session_id: &str, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    let session = ensure_session(cache, session_id);
+    let mut list: Vec<String> = match session.get("reportedFindings") {
+        Some(Value::Array(arr)) => arr.iter().map(js_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut changed = false;
+    for k in keys {
+        if !k.is_empty() && !list.contains(k) {
+            list.push(k.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        session.insert(
+            "reportedFindings".into(),
+            Value::Array(list.into_iter().map(Value::String).collect()),
+        );
+        session.insert("updatedAt".into(), now_value());
+    }
+}
+
+/// Keeps only findings whose `(file, rule, snippet)` key is not in
+/// `already_reported` (and deduplicates identical findings within this batch).
+pub fn filter_unreported_findings(
+    rt: &Runtime,
+    project_cwd: &str,
+    file_path: &str,
+    findings: &[Finding],
+    already_reported: &[String],
+) -> Vec<(Finding, String)> {
+    let mut batch_seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for f in findings {
+        let key = reported_finding_key(rt, project_cwd, file_path, f);
+        if already_reported.iter().any(|k| k == &key) || batch_seen.contains(&key) {
+            continue;
+        }
+        batch_seen.push(key.clone());
+        out.push((f.clone(), key));
+    }
+    out
 }
 
 // ── rendering ─────────────────────────────────────────────────────────────
@@ -1305,16 +1478,12 @@ fn format_deduped_finding_line(rt: &Runtime, f: &Finding, seen_rules: &mut Vec<S
 /// JS: directiveFooter({ mode })
 pub fn directive_footer(rt: &Runtime, short: bool) -> String {
     if short {
-        return "Triage per the session policy: fix real problems; persist confident false-positive or sanctioned-exception ignores via `impeccable hooks ignore-value` and disclose them in your reply; unsure, leave it with a reason.".to_string();
+        return "Fix real issues, suppress false positives via `ignore-value`, or note why left.".to_string();
     }
-    [
-        "Triage each finding, then state in your reply what you fixed, what you suppressed, and what you left standing:".to_string(),
-        "- Real design problem: fix it. Keep intentional design as designed.".to_string(),
-        format!("- Confident false positive or sanctioned exception (an intentional demo or fixture, documentation of bad design, literal or domain-appropriate motion, a choice the user confirmed): persist the narrowest ignore yourself and disclose it. Run `{} ignore-value <rule> \"<value>\" --reason \"<who decided: evidence>\"` with the pair shown on the finding line, or value \"*\" plus `--file <path>` when the line shows none. Write \"user confirmed\" in a reason only when the user did.", rt.hook_admin_command),
-        "- Unsure: leave it as is and give the reason in one line. Ask the user only when you genuinely cannot decide.".to_string(),
-        format!("Self-serve ends at ignore-value: `ignore-file` and `ignore-rule` need the user's explicit approval, and never add an ignore to push a blocked write through. Full suppression ladder: {} hooks.", rt.impeccable_command),
-    ]
-    .join("\n")
+    format!(
+        "Fix real issues. For false positives or intentional exceptions, run `{} ignore-value <rule> \"<value>\" --reason \"<why>\"` (use `\"*\"` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.",
+        rt.hook_admin_command
+    )
 }
 
 /// Render options (JS `opts`).
@@ -1360,6 +1529,13 @@ fn footer_fallbacks(rt: &Runtime, footer: &str) -> Vec<String> {
     }
 }
 
+/// Result of rendering hook findings, carrying the exact `(group_idx, finding_idx)`
+/// pairs actually included in `text` (after `maxFindings` and `maxChars` caps).
+pub struct RenderedFindings {
+    pub text: String,
+    pub shown: Vec<(usize, usize)>,
+}
+
 /// JS: renderTemplate(findings, filePath, config, opts)
 pub fn render_template(
     rt: &Runtime,
@@ -1368,8 +1544,18 @@ pub fn render_template(
     config: &HookConfig,
     opts: &RenderOpts,
 ) -> String {
+    render_template_with_shown(rt, findings, file_path, config, opts).0
+}
+
+fn render_template_with_shown(
+    rt: &Runtime,
+    findings: &[Finding],
+    file_path: &str,
+    config: &HookConfig,
+    opts: &RenderOpts,
+) -> (String, Vec<usize>) {
     if findings.is_empty() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     let cap = cap_of(config);
     let max_chars = max_chars_of(config, opts);
@@ -1408,7 +1594,7 @@ pub fn render_template(
     if utf16_len(&text) as f64 > max_chars {
         return clamp_to_budget(rt, &header, &lines, more.as_deref(), &footer, max_chars);
     }
-    text
+    (text, (0..shown.len()).collect())
 }
 
 fn assemble_single(header: &str, lines: &[String], more: Option<&str>, footer: &str) -> String {
@@ -1430,7 +1616,7 @@ fn clamp_to_budget(
     more: Option<&str>,
     footer: &str,
     max_chars: f64,
-) -> String {
+) -> (String, Vec<usize>) {
     let more_generic = format!("... and more (see {} audit).", rt.impeccable_command);
     let mut last_more: Option<String> = more.map(str::to_string);
     for footer_text in footer_fallbacks(rt, footer) {
@@ -1444,21 +1630,27 @@ fn clamp_to_budget(
         }
         last_more = more_text;
         if utf16_len(&assembled) as f64 <= max_chars {
-            return assembled;
+            return (assembled, (0..working.len()).collect());
         }
     }
-    let line = lines
+    let picked = lines
         .iter()
-        .find(|l| is_finding_line(l))
-        .or(lines.first())
-        .cloned()
-        .unwrap_or_default();
-    clamp_last_line(
+        .enumerate()
+        .find(|(_, l)| is_finding_line(l))
+        .or_else(|| lines.first().map(|l| (0usize, l)));
+    let line = picked.map(|(_, l)| l.as_str()).unwrap_or("");
+    let (text, included_line) = clamp_last_line(
         rt,
         &|l: &[String], f: &str| assemble_single(header, l, last_more.as_deref(), f),
-        &line,
+        line,
         max_chars,
-    )
+    );
+    let shown = if included_line {
+        picked.map(|(i, _)| vec![i]).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    (text, shown)
 }
 
 /// JS: clampLastLine(build, line, maxChars)
@@ -1467,7 +1659,7 @@ fn clamp_last_line(
     build: &dyn Fn(&[String], &str) -> String,
     line: &str,
     max_chars: f64,
-) -> String {
+) -> (String, bool) {
     let footer_text = directive_footer(rt, true);
     let bare = build(&[], &footer_text);
     let room = max_chars - utf16_len(&bare) as f64 - 1.0;
@@ -1477,14 +1669,14 @@ fn clamp_last_line(
         } else {
             line.to_string()
         };
-        return build(&[clipped], &footer_text);
+        return (build(&[clipped], &footer_text), !line.is_empty());
     }
     if utf16_len(&bare) as f64 <= max_chars {
-        return bare;
+        return (bare, false);
     }
     let head_len = js::math_max(0.0, max_chars - utf16_len(&footer_text) as f64 - 4.0);
     let head = slice_prefix(&bare, head_len as usize);
-    format!("{head}…\n\n{footer_text}")
+    (format!("{head}…\n\n{footer_text}"), false)
 }
 
 /// One file's fresh findings (JS `{ filePath, findings }`).
@@ -1500,61 +1692,92 @@ pub fn render_grouped_template(
     config: &HookConfig,
     opts: &RenderOpts,
 ) -> String {
-    let real: Vec<&Group> = groups.iter().filter(|g| !g.findings.is_empty()).collect();
+    render_grouped_template_with_shown(rt, groups, config, opts).text
+}
+
+/// Renders grouped findings and returns the exact `(group_idx, finding_idx)`
+/// pairs actually shown in the emitted message.
+pub fn render_grouped_template_with_shown(
+    rt: &Runtime,
+    groups: &[Group],
+    config: &HookConfig,
+    opts: &RenderOpts,
+) -> RenderedFindings {
+    let real: Vec<(usize, &Group)> = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.findings.is_empty())
+        .collect();
     if real.is_empty() {
-        return String::new();
+        return RenderedFindings {
+            text: String::new(),
+            shown: Vec::new(),
+        };
     }
     if real.len() == 1 {
-        return render_template(rt, &real[0].findings, &real[0].file_path, config, opts);
+        let (gi, group) = real[0];
+        let (text, shown_fi) =
+            render_template_with_shown(rt, &group.findings, &group.file_path, config, opts);
+        return RenderedFindings {
+            text,
+            shown: shown_fi.into_iter().map(|fi| (gi, fi)).collect(),
+        };
     }
     let cap = cap_of(config);
     let max_chars = max_chars_of(config, opts);
     let cwd = opts.cwd.clone().unwrap_or_else(|| rt.proc_cwd.clone());
-    let total: usize = real.iter().map(|g| g.findings.len()).sum();
+    let total: usize = real.iter().map(|(_, g)| g.findings.len()).sum();
     let header = format!(
         "{ENVELOPE_PREFIX} Design hook findings requiring review across {} files ({total} issue(s)):",
         real.len()
     );
-    let mut lines: Vec<String> = Vec::new();
+    let mut entries: Vec<(String, Option<(usize, usize)>)> = Vec::new();
     let mut shown_count = 0usize;
     let mut seen_rules: Vec<String> = Vec::new();
-    for group in &real {
+    for &(gi, group) in &real {
         let display = relativize(rt, &group.file_path, &cwd);
-        lines.push(format!("{display} ({} issue(s)):", group.findings.len()));
+        entries.push((format!("{display} ({} issue(s)):", group.findings.len()), None));
         let remaining_cap = cap.saturating_sub(shown_count);
         let shown = &group.findings[..group.findings.len().min(remaining_cap)];
-        for f in shown {
-            lines.push(format_deduped_finding_line(rt, f, &mut seen_rules));
+        for (fi, f) in shown.iter().enumerate() {
+            entries.push((
+                format_deduped_finding_line(rt, f, &mut seen_rules),
+                Some((gi, fi)),
+            ));
         }
         shown_count += shown.len();
         let hidden = group.findings.len() - shown.len();
         if hidden > 0 {
-            lines.push(format!(
-                "- ... {hidden} more in {display} (see {} audit).",
-                rt.impeccable_command
+            entries.push((
+                format!(
+                    "- ... {hidden} more in {display} (see {} audit).",
+                    rt.impeccable_command
+                ),
+                None,
             ));
         }
     }
     let footer = directive_footer(rt, opts.short_footer);
     let mut blocks: Vec<String> = vec![header.clone()];
-    blocks.extend(lines.iter().cloned());
+    blocks.extend(entries.iter().map(|(l, _)| l.clone()));
     blocks.push(String::new());
     blocks.push(footer.clone());
     let text = blocks.join("\n");
     if utf16_len(&text) as f64 > max_chars {
-        return clamp_grouped_to_budget(rt, &header, &lines, &footer, max_chars);
+        return clamp_grouped_to_budget(rt, &header, &entries, &footer, max_chars);
     }
-    text
+    let shown = entries.iter().filter_map(|(_, tag)| *tag).collect();
+    RenderedFindings { text, shown }
 }
 
 /// JS: clampGroupedToBudget(header, lines, footer, maxChars)
 fn clamp_grouped_to_budget(
     rt: &Runtime,
     header: &str,
-    lines: &[String],
+    entries: &[(String, Option<(usize, usize)>)],
     footer: &str,
     max_chars: f64,
-) -> String {
+) -> RenderedFindings {
     let more_generic = format!("... and more (see {} audit).", rt.impeccable_command);
     let assemble = |l: &[String], omitted: bool, f: &str| -> String {
         let mut blocks: Vec<&str> = vec![header];
@@ -1566,8 +1789,9 @@ fn clamp_grouped_to_budget(
         blocks.push(f);
         blocks.join("\n")
     };
+    let all_lines: Vec<String> = entries.iter().map(|(l, _)| l.clone()).collect();
     for footer_text in footer_fallbacks(rt, footer) {
-        let mut working: Vec<String> = lines.to_vec();
+        let mut working: Vec<String> = all_lines.clone();
         let mut omitted = false;
         let mut assembled = assemble(&working, omitted, &footer_text);
         while utf16_len(&assembled) as f64 > max_chars && working.len() > 1 {
@@ -1576,21 +1800,33 @@ fn clamp_grouped_to_budget(
             assembled = assemble(&working, omitted, &footer_text);
         }
         if utf16_len(&assembled) as f64 <= max_chars && working.iter().any(|l| is_finding_line(l)) {
-            return assembled;
+            let shown = entries[..working.len()]
+                .iter()
+                .filter_map(|(_, tag)| *tag)
+                .collect();
+            return RenderedFindings {
+                text: assembled,
+                shown,
+            };
         }
     }
-    let line = lines
+    let picked = entries
         .iter()
-        .find(|l| is_finding_line(l))
-        .or(lines.first())
-        .cloned()
-        .unwrap_or_default();
-    clamp_last_line(
+        .find(|(l, _)| is_finding_line(l))
+        .or(entries.first());
+    let line = picked.map(|(l, _)| l.as_str()).unwrap_or("");
+    let (text, included_line) = clamp_last_line(
         rt,
         &|l: &[String], f: &str| assemble(l, true, f),
-        &line,
+        line,
         max_chars,
-    )
+    );
+    let shown = if included_line {
+        picked.and_then(|(_, tag)| *tag).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    RenderedFindings { text, shown }
 }
 
 /// JS: renderCleanAck(filePath, opts)
@@ -1626,6 +1862,7 @@ pub fn should_emit_ack_for_file(file_path: &str, config: &HookConfig) -> bool {
 /// The detector option object the hook builds (`{ designSystem? }`).
 #[derive(Default, Clone)]
 pub struct HookScanOptions {
+    pub rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
     pub design_system: Option<Rc<DesignSystem>>,
     /// `ScanOptions::ignored_linked_stylesheet`, from the hook's
     /// `detector.ignoreFiles`.
@@ -1645,10 +1882,11 @@ impl HookScanOptions {
             design_system: self.design_system.clone(),
             viewport: None,
             profile: None,
-            rule_pack: None,
+            rule_pack: self.rule_pack,
             keep_consent_banners: false,
             keep_overlays: false,
             unreported_rules: Vec::new(),
+            image_samples: impeccable_detect::engines::ImageSamples::CacheOnly,
             ignored_linked_stylesheet: self.ignored_linked_stylesheet.clone(),
         }
     }
@@ -1668,11 +1906,194 @@ pub fn design_system_options(config: &HookConfig, project_cwd: &str) -> HookScan
 /// Resolve design rules for the edited workspace without moving hook state,
 /// and waive the linked stylesheets `detector.ignoreFiles` covers, matched
 /// like the edited file ([`is_ignored_file`]).
+/// The design documents a Stop pass under `root` reads: the DESIGN.md and
+/// sidecar of the project root and of the repo root, resolved the way
+/// [`design_system_options_for_file`] resolves them. The turn-end claim keys
+/// on them, so a turn that only edited an inherited DESIGN.md is a new pass.
+pub fn stop_design_inputs(rt: &Runtime, root: &str) -> Vec<String> {
+    let project = impeccable_context::context::resolve_project(
+        root,
+        &impeccable_context::target_args::TargetOptions::default(),
+        &rt.env,
+    );
+    let mut out = Vec::new();
+    for dir in [&project.project_root, &project.repo_root] {
+        if let Some(doc) = resolve_design_md_path(dir) {
+            if !out.contains(&doc.path) {
+                out.push(doc.path.clone());
+            }
+            if let Some(sidecar) = resolve_design_sidecar_path(dir, &doc.context_dir) {
+                if !out.contains(&sidecar) {
+                    out.push(sidecar);
+                }
+            }
+        }
+    }
+    out
+}
+
+const NON_UI_DIR_SEGMENTS: &[&str] = &[
+    "test", "tests", "__test__", "__tests__", "spec", "specs", "e2e", "playwright", "cypress",
+    "fixture", "fixtures", "__fixtures__", "mock", "mocks", "__mocks__",
+    "testdata", "test-data", "stubs", "snapshots", "__snapshots__", "golden", "goldens", "oracle",
+    "script", "scripts", "bin", "tools", "tooling", "migrations", "seeds", "tasks", "xtask",
+    "bench", "benchmarks", "evals",
+];
+
+// Matches lowercase HTML/SVG markup tags (not preceded by an identifier char,
+// so TypeScript generics like `Promise<Article>` or `Array<Header>` do not
+// match), custom uppercase JSX component tags (self-closing `<Box ... />`,
+// JSX attributes `<Card title=...>`, spread `<Box {...p}>`, closing `</Box>`,
+// or fragments `</>`), React/JSX runtime element builders, CSS-in-JS template
+// tags, or DOM creation/HTML-injection APIs.
+re!(
+    RENDERED_MARKUP_OR_UI_STYLE_RE,
+    r"(?:^|[^A-Za-z0-9_$])<(?:!(?i:doctype)\b|(?:html|head|body|main|section|article|aside|header|footer|nav|div|span|h[1-6]|button|input|form|label|select|textarea|ul|ol|li|table|thead|tbody|tr|td|th|img|svg|canvas|video|audio|iframe|dialog|details|summary|style|link)(?:[\s>/]|$)|[ap](?:\s+[a-z][a-z0-9-]*\s*=|>[^<]*</[ap]>)|[A-Z][A-Za-z0-9_$.]*(?:[^>]*/>|\s+(?:[A-Za-z_$][A-Za-z0-9_$-]*\s*=|\{\s*\.\.\.)))|</(?:[A-Z][A-Za-z0-9_$.]*\s*)?>|(?:\bReact\.createElement\s*\(|\b(?:createElement|jsx|jsxs)\s*\(|\bstyled(?:\.[A-Za-z]+|\s*\()|\b(?:createGlobalStyle|injectGlobal|css|html|keyframes)\s*`|\bdocument\.createElement\s*\(|\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(|\bcustomElements\.define\s*\(|\battachShadow\s*\()"
+);
+
+re!(
+    TYPED_STYLE_TAG_RE,
+    r"\b(?:css|createGlobalStyle|injectGlobal|keyframes|html)\s*<"
+);
+
+/// Matches typed CSS-in-JS / HTML tagged template literals such as
+/// `css<Props>\`...\``, `css<{ active: boolean }>\`...\``, or
+/// `createGlobalStyle<Theme>\`...\``, using the same balanced `<...>` scan
+/// (ignoring `=>`) as `crates/detect/src/detect_text.rs`.
+fn has_typed_style_template(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for m in TYPED_STYLE_TAG_RE.find_iter(text) {
+        let mut cursor = m.end() - 1; // points at '<'
+        let mut depth = 0i64;
+        while cursor < bytes.len() {
+            let b = bytes[cursor];
+            if b == b'<' {
+                depth += 1;
+            } else if b == b'>' && cursor > 0 && bytes[cursor - 1] != b'=' {
+                depth -= 1;
+            }
+            cursor += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        if depth != 0 {
+            continue;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) == Some(&b'`') {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_non_ui_path(rel_posix: &str) -> bool {
+    let lower = rel_posix.to_ascii_lowercase();
+    let mut parts = lower.split('/').peekable();
+    let mut base = "";
+    while let Some(seg) = parts.next() {
+        if parts.peek().is_none() {
+            base = seg;
+        } else if NON_UI_DIR_SEGMENTS.contains(&seg) {
+            return true;
+        }
+    }
+    if base.contains(".test.")
+        || base.contains(".spec.")
+        || base.contains(".e2e.")
+        || base.contains("_test.")
+        || base.contains("_spec.")
+        || base.contains(".fixture.")
+        || base.contains(".mock.")
+        || base.contains(".stub.")
+        || base.contains(".snap.")
+        || base.starts_with("test_")
+        || base.starts_with("spec_")
+        || base.starts_with("conftest.")
+        || base.starts_with("setuptests.")
+        || base.starts_with("test-utils.")
+        || base.starts_with("testutils.")
+        || base.starts_with("test-helpers.")
+        || base.starts_with("testhelpers.")
+        || base.starts_with("gruntfile.")
+        || base.starts_with("gulpfile.")
+        || base.ends_with(".config.js")
+        || base.ends_with(".config.ts")
+        || base.ends_with(".config.mjs")
+        || base.ends_with(".config.cjs")
+    {
+        return true;
+    }
+    false
+}
+
+/// Whether `file_path` is a UI file eligible for `design-system-*` rules.
+/// Skips tests, scripts, fixtures, native packages, non-UI packages, and plain
+/// `.ts`/`.js` files that contain no rendered markup or CSS-in-JS. Reuses
+/// `impeccable_context::context::package_ui_kind` for native and UI-framework
+/// detection.
+pub fn is_ui_file_for_design_system(
+    rt: &Runtime,
+    project_cwd: &str,
+    repo_root: &str,
+    file_path: &str,
+    content: Option<&str>,
+) -> bool {
+    let rel = relativize(rt, file_path, project_cwd);
+    if is_non_ui_path(&rel) {
+        return false;
+    }
+    let ext = js::to_lower_case(&jsp::extname(file_path));
+    if matches!(
+        ext.as_str(),
+        ".html" | ".htm" | ".vue" | ".svelte" | ".astro" | ".css" | ".scss" | ".sass" | ".less"
+    ) {
+        return true;
+    }
+    if matches!(ext.as_str(), ".tsx" | ".jsx") {
+        let kind = impeccable_context::context::package_ui_kind(file_path, repo_root);
+        return kind != impeccable_context::context::PackageUiKind::Native;
+    }
+    if matches!(ext.as_str(), ".ts" | ".js" | ".mjs" | ".cjs") {
+        let kind = impeccable_context::context::package_ui_kind(file_path, repo_root);
+        if matches!(
+            kind,
+            impeccable_context::context::PackageUiKind::Native
+                | impeccable_context::context::PackageUiKind::NonUi
+        ) {
+            return false;
+        }
+        let owned;
+        let text = match content {
+            Some(c) => c,
+            None => {
+                owned = safe_read(file_path).unwrap_or_default();
+                owned.as_str()
+            }
+        };
+        return RENDERED_MARKUP_OR_UI_STYLE_RE.is_match(text) || has_typed_style_template(text);
+    }
+    true
+}
+
 pub fn design_system_options_for_file(
     rt: &Runtime,
     config: &HookConfig,
     project_cwd: &str,
     file_path: &str,
+) -> HookScanOptions {
+    design_system_options_for_file_content(rt, config, project_cwd, file_path, None)
+}
+
+pub fn design_system_options_for_file_content(
+    rt: &Runtime,
+    config: &HookConfig,
+    project_cwd: &str,
+    file_path: &str,
+    content: Option<&str>,
 ) -> HookScanOptions {
     let ignored_linked_stylesheet: Option<Rc<dyn Fn(&str) -> bool>> = {
         let (proc_cwd, globs, cwd) =
@@ -1680,7 +2101,7 @@ pub fn design_system_options_for_file(
         Some(Rc::new(move |path: &str| is_ignored_file(&proc_cwd, path, &cwd, &globs)))
     };
     if !config.design_system_enabled {
-        return HookScanOptions { ignored_linked_stylesheet, ..HookScanOptions::default() };
+        return HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
     }
     let project = impeccable_context::context::resolve_project(
         project_cwd,
@@ -1689,6 +2110,9 @@ pub fn design_system_options_for_file(
         },
         &rt.env,
     );
+    if !is_ui_file_for_design_system(rt, project_cwd, &project.repo_root, file_path, content) {
+        return HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
+    }
     // A local DESIGN.md owns the scope even if it has no usable frontmatter.
     // Fall back only when the app has no document, never to a sibling app.
     let root = if resolve_design_md_path(&project.project_root).is_some() {
@@ -1696,7 +2120,7 @@ pub fn design_system_options_for_file(
     } else {
         &project.repo_root
     };
-    HookScanOptions { ignored_linked_stylesheet, ..design_system_options(config, root) }
+    HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..design_system_options(config, root) }
 }
 
 /// The detector the hook drives: the regex engine from `impeccable-detect`
@@ -1710,7 +2134,7 @@ pub fn detector_detect_text(
         profile: None,
         design_system: scan.design_system.as_deref(),
         inline_ignores: true,
-        rule_pack: None,
+        rule_pack: scan.rule_pack,
         tokens: None,
     };
     detect_text(content, file_path, &opts)
@@ -1724,6 +2148,18 @@ pub fn detector_detect_html(
     let mut sink = std::io::sink();
     rt.html
         .detect_html(file_path, &scan.to_scan_options(), &mut sink)
+        .map_err(|e| e.message)
+}
+
+pub fn detector_detect_html_source(
+    rt: &Runtime,
+    content: &str,
+    file_path: &str,
+    scan: &HookScanOptions,
+) -> Result<Vec<Finding>, String> {
+    let mut sink = std::io::sink();
+    rt.html
+        .detect_html_source(content, file_path, &scan.to_scan_options(), &mut sink)
         .map_err(|e| e.message)
 }
 
@@ -1759,10 +2195,14 @@ pub fn append_design_system_note_once(
     text: &str,
     scan: &HookScanOptions,
     cache: &mut Cache,
+    session_state: &mut crate::hook_sessions::SessionState,
     session_id: &str,
     config: &HookConfig,
 ) -> String {
     if text.is_empty() || !scan.md_newer_than_json() {
+        return text.to_string();
+    }
+    if session_state.design_note_shown {
         return text.to_string();
     }
     let mc = config.limits.max_chars;
@@ -1777,8 +2217,18 @@ pub fn append_design_system_note_once(
         return text.to_string();
     }
     if !consume_session_notice_flag(cache, session_id, "designNoteShown") {
+        session_state.design_note_shown = true;
         return text.to_string();
     }
+    if !crate::hook_sessions::claim_session_flag(
+        rt,
+        session_id,
+        crate::hook_sessions::SessionFlag::DesignNoteShown,
+    ) {
+        session_state.design_note_shown = true;
+        return text.to_string();
+    }
+    session_state.design_note_shown = true;
     append_design_system_note(rt, text, scan)
 }
 
@@ -1787,27 +2237,66 @@ pub fn design_note_reserve(
     rt: &Runtime,
     scan: &HookScanOptions,
     cache: &mut Cache,
+    session_state: &crate::hook_sessions::SessionState,
     session_id: &str,
 ) -> f64 {
     if !scan.md_newer_than_json() {
         return 0.0;
     }
-    if truthy_value(ensure_session(cache, session_id).get("designNoteShown")) {
+    if session_state.design_note_shown
+        || truthy_value(ensure_session(cache, session_id).get("designNoteShown"))
+    {
         return 0.0;
     }
     (utf16_len(&design_stale_note(rt)) + 2) as f64
 }
 
 /// JS: footerModeForSession(cache, sessionId) — true when the short footer applies.
-pub fn footer_mode_short(cache: &mut Cache, session_id: &str) -> bool {
-    truthy_value(ensure_session(cache, session_id).get("footerShown"))
+pub fn footer_mode_short(
+    cache: &mut Cache,
+    session_state: &crate::hook_sessions::SessionState,
+    session_id: &str,
+) -> bool {
+    session_state.footer_shown
+        || truthy_value(ensure_session(cache, session_id).get("footerShown"))
+}
+
+/// Like [`footer_mode_short`], but when the full footer has not yet been shown,
+/// atomically claims `FooterShown` under the shared session-flags lock so
+/// concurrent edits in the same session never both emit the full footer.
+pub fn claim_footer_mode_short(
+    rt: &Runtime,
+    cache: &mut Cache,
+    session_state: &mut crate::hook_sessions::SessionState,
+    session_id: &str,
+) -> bool {
+    if footer_mode_short(cache, session_state, session_id) {
+        return true;
+    }
+    let won = crate::hook_sessions::claim_session_flag(
+        rt,
+        session_id,
+        crate::hook_sessions::SessionFlag::FooterShown,
+    );
+    session_state.footer_shown = true;
+    !won
 }
 
 /// JS: commitFooterShown(cache, sessionId, text)
-pub fn commit_footer_shown(rt: &Runtime, cache: &mut Cache, session_id: &str, text: &str) {
-    if text.is_empty() || !text.contains(&directive_footer(rt, false)) {
+pub fn commit_footer_shown(
+    rt: &Runtime,
+    cache: &mut Cache,
+    session_state: &mut crate::hook_sessions::SessionState,
+    session_id: &str,
+    text: &str,
+) {
+    if text.is_empty()
+        || (!text.contains(&directive_footer(rt, false))
+            && !text.contains(&directive_footer(rt, true)))
+    {
         return;
     }
+    session_state.footer_shown = true;
     let session = ensure_session(cache, session_id);
     if truthy_value(session.get("footerShown")) {
         return;
@@ -1823,16 +2312,22 @@ pub fn payload(text: &str, event_name: &str, harness: &str) -> String {
         out.insert("additional_context".into(), Value::String(text.to_string()));
     } else if harness == "github" {
         out.insert("additionalContext".into(), Value::String(text.to_string()));
-    } else if matches!(harness, "codex" | "gemini" | "hermes") && event_name == "Stop" {
+    } else if matches!(harness, "codex" | "gemini" | "hermes" | "antigravity") && event_name == "Stop" {
         // Codex shares Claude Code's PostToolUse additional-context shape,
         // but its Stop schema rejects unknown fields. Findings that should
         // continue the turn must be a top-level blocking decision (#603).
         // https://developers.openai.com/codex/hooks#stop
         // Hermes' pre_verify plugin hands this same shape to its verify gate.
+        // Antigravity expects {"decision":"continue","reason":"..."} on Stop.
         if js::trim(text).is_empty() {
             return String::new();
         }
-        out.insert("decision".into(), Value::String(if harness == "gemini" { "deny" } else { "block" }.to_string()));
+        let decision = match harness {
+            "gemini" => "deny",
+            "antigravity" => "continue",
+            _ => "block",
+        };
+        out.insert("decision".into(), Value::String(decision.to_string()));
         out.insert("reason".into(), Value::String(text.to_string()));
     } else {
         let mut inner = Map::new();
@@ -1921,11 +2416,15 @@ pub fn resolve_harness(rt: &Runtime, event: Option<&Map<String, Value>>) -> &'st
         Some("codex") => return "codex",
         Some("gemini") => return "gemini",
         Some("hermes") => return "hermes",
+        Some("antigravity") => return "antigravity",
         _ => {}
     }
     if let Some(ev) = event {
         if matches!(str_field(ev, "hook_event_name"), Some("BeforeTool" | "AfterAgent")) {
             return "gemini";
+        }
+        if str_field(ev, "conversationId").is_some() && !ev.contains_key("conversation_id") {
+            return "antigravity";
         }
         // Grok Build sends camelCase `toolName`/`toolInput`/`hookEventName`
         // and no snake_case pair. GitHub Copilot sends camelCase
@@ -1989,7 +2488,17 @@ pub fn is_stop_event(ev: &Map<String, Value>) -> bool {
         Some(v) => Some(v),
         None => ev.get("hookEventName"),
     };
-    matches!(name, Some(Value::String(s)) if matches!(js::to_lower_case(s).as_str(), "stop" | "afteragent"))
+    if let Some(Value::String(s)) = name {
+        return matches!(js::to_lower_case(s).as_str(), "stop" | "afteragent");
+    }
+    // Antigravity's documented Stop input carries no event name: it is the
+    // conversation envelope plus `terminationReason` / `fullyIdle`, with no
+    // `toolCall`. Recognise it by shape so a nameless Stop is not run as an
+    // edit.
+    name.is_none()
+        && matches!(ev.get("conversationId"), Some(Value::String(_)))
+        && !ev.contains_key("toolCall")
+        && (ev.contains_key("terminationReason") || ev.contains_key("fullyIdle"))
 }
 
 /// JS: parseGitHubToolArgs(toolArgs)
@@ -2183,6 +2692,103 @@ fn normalize_grok_event(
     out
 }
 
+/// The workspace folder that contains `edited` (the deepest one when folders
+/// nest), else the first folder. Separators and, on Windows, case are compared
+/// loosely, since Antigravity may report either spelling.
+fn antigravity_workspace_root(roots: &[Value], edited: Option<&str>) -> Option<String> {
+    let roots: Vec<&str> = roots.iter().filter_map(Value::as_str).filter(|r| !r.is_empty()).collect();
+    let norm = |p: &str| {
+        let p = p.replace('\\', "/");
+        let p = p.trim_end_matches('/').to_string();
+        if cfg!(windows) { p.to_lowercase() } else { p }
+    };
+    let holder = edited.map(norm).and_then(|file| {
+        roots
+            .iter()
+            .filter(|r| {
+                let root = norm(r);
+                file == root || file.starts_with(&format!("{root}/"))
+            })
+            .max_by_key(|r| norm(r).len())
+            .copied()
+    });
+    holder.or_else(|| roots.first().copied()).map(str::to_string)
+}
+
+#[cfg(test)]
+mod antigravity_workspace_root_tests {
+    use super::antigravity_workspace_root;
+    use serde_json::json;
+
+    #[test]
+    fn an_edit_belongs_to_the_folder_holding_its_file() {
+        let roots = json!(["/work/repo-a", "/work/repo-b", "/work/repo-b/packages/ui"]);
+        let roots = roots.as_array().unwrap();
+        assert_eq!(antigravity_workspace_root(roots, Some("/work/repo-b/src/page.html")).as_deref(), Some("/work/repo-b"));
+        assert_eq!(antigravity_workspace_root(roots, Some("/work/repo-b/packages/ui/a.tsx")).as_deref(), Some("/work/repo-b/packages/ui"));
+        // A sibling whose name only starts the same way is not a match.
+        assert_eq!(antigravity_workspace_root(roots, Some("/work/repo-ab/x.css")).as_deref(), Some("/work/repo-a"));
+        assert_eq!(antigravity_workspace_root(roots, None).as_deref(), Some("/work/repo-a"));
+        assert_eq!(antigravity_workspace_root(&[], Some("/x")), None);
+    }
+}
+
+/// Antigravity (`agy` CLI, IDE, 2.0) sends camelCase `conversationId`,
+/// `workspacePaths`, `toolCall: { id, name, args }`, and on Stop
+/// `continuationActive` and `terminationReason`.
+fn normalize_antigravity_event(
+    event: &Map<String, Value>,
+    project_cwd: &str,
+) -> Map<String, Value> {
+    let session_id = event
+        .get("conversationId")
+        .filter(|v| truthy_value(Some(v)))
+        .cloned()
+        .unwrap_or_else(|| Value::String("unknown".to_string()));
+    let tool_call = obj_field(event, "toolCall");
+    let tool_name = tool_call
+        .and_then(|tc| tc.get("name"))
+        .filter(|v| truthy_value(Some(v)))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut tool_input = tool_call
+        .and_then(|tc| obj_field(tc, "args"))
+        .cloned()
+        .unwrap_or_default();
+    if !tool_input.contains_key("file_path") {
+        let file_path = tool_input
+            .get("Path")
+            .filter(|v| truthy_value(Some(v)))
+            .or_else(|| tool_input.get("TargetFile").filter(|v| truthy_value(Some(v))))
+            .or_else(|| tool_input.get("path").filter(|v| truthy_value(Some(v))))
+            .cloned();
+        if let Some(fp) = file_path {
+            tool_input.insert("file_path".into(), fp);
+        }
+    }
+    let mut out = event.clone();
+    // A multi-root workspace lists every folder; the edit belongs to the one
+    // that holds its file, and `record_session_root` carries that into Stop.
+    let edited = tool_input.get("file_path").and_then(Value::as_str);
+    let cwd = str_field(event, "cwd")
+        .map(str::to_string)
+        .or_else(|| match event.get("workspacePaths") {
+            Some(Value::Array(roots)) => antigravity_workspace_root(roots, edited),
+            _ => None,
+        })
+        .unwrap_or_else(|| project_cwd.to_string());
+    out.insert("cwd".into(), Value::String(cwd));
+    out.insert("session_id".into(), session_id);
+    out.insert("tool_name".into(), tool_name);
+    out.insert("tool_input".into(), Value::Object(tool_input));
+    if event.get("continuationActive") == Some(&Value::Bool(true))
+        && !event.contains_key("stop_hook_active")
+    {
+        out.insert("stop_hook_active".into(), Value::Bool(true));
+    }
+    out
+}
+
 /// JS: normalizeHookEvent(event, projectCwd, harness)
 pub fn normalize_hook_event(
     rt: &Runtime,
@@ -2190,6 +2796,9 @@ pub fn normalize_hook_event(
     project_cwd: &str,
     harness: &str,
 ) -> Map<String, Value> {
+    if harness == "antigravity" {
+        return normalize_antigravity_event(event, project_cwd);
+    }
     if harness == "github" {
         return normalize_github_event(rt, event, project_cwd);
     }

@@ -26,3 +26,209 @@ Oracle note: run the public repo's `tests/oracle/run.mjs` with
 references inlined) and an `IMPECCABLE_BIN` path outside `$HOME` (the
 harness normalizes `$HOME` before it normalizes the bin path, so a binary
 under the home dir renders as `<HOME>/...` instead of `<IMPECCABLE>`).
+
+## Account sign-in (`login`, `logout`, `whoami`; `crates/account`)
+
+`impeccable login` signs in to the Impeccable account service with OAuth 2.1:
+authorization code, PKCE S256, a loopback redirect on
+`http://127.0.0.1:<port>/callback`, the public client `impeccable-cli`,
+resource `<issuer>/cli`, scopes `account:read rules:read`. The callback's
+`state` and RFC 9207 `iss` must match before the code is exchanged. A
+callback without this attempt's `state` is answered and ignored, so another
+local process cannot end the sign-in; each connection gets 5 seconds to send
+its request head, and the whole wait ends at `IMPECCABLE_LOGIN_TIMEOUT`. With
+`--no-browser` the authorization URL is the only line on stdout, so a script
+can open it (or drive the consent page) itself. `whoami` asks
+`GET /cli/v1/entitlement`; `whoami --json` prints
+`{account_url, signed_in, pro, reason}` and exits 1 when not signed in.
+When signed in, `whoami` also reads the public plan catalog,
+`GET /v1/plans` without a token and with a 5-second deadline, and prints the
+plan's name and what it adds, marking announced items `(soon)`; `--json` adds
+`plan: {id, name, builds, adds: [{text, soon}]}`. The plan is the one the
+entitlement names in `plan`, else `pro` or `free` from its `pro` flag. If the
+catalog can't be read (off, unreachable, malformed), `whoami` prints its
+`Pro rules:` line instead. Catalog text is cleaned of control characters and
+bidirectional overrides and capped in length before it is printed.
+
+Every request goes to the issuer's own origin. That is checked at the HTTP
+client, so an endpoint read back from `state.json` cannot carry a token
+elsewhere. Each request has a 60-second deadline from connect to last byte,
+and redirects are not followed. Plain `http` is accepted only for a
+loopback service. Its names (`localhost`, `*.localhost`) resolve straight to
+`127.0.0.1` and `::1` without a resolver, and any other name is refused.
+Transport errors are reported by kind, never by the HTTP layer's own text,
+and tokens must have RFC 6750 syntax before they are stored or sent.
+
+Storage lives under `$IMPECCABLE_HOME/account/<hash of the issuer>/`:
+`state.json` (signed in or not, the generation, the backend, the token
+endpoints) and, for the file backend, `credentials.json` (0600 in a 0700
+directory; symlinks and other owners refused). The keychain backend keeps
+the tokens in the macOS Keychain or Windows Credential Manager (service
+`impeccable-cli`, account = issuer plus the account directory, so two
+`IMPECCABLE_HOME`s never share one secret). The backend is pinned at
+sign-in. Signing in again, or signing out, removes the secret from both
+backends and revokes the replaced grant. On Windows the file backend is
+refused unless `IMPECCABLE_HOME` is inside the user's profile: Windows
+files take the ACL of their directory, and only the profile is private by
+default. A same-user process can read the file backend. The same directory
+keeps `plan`, the plan word the last entitlement read named and when it
+lapses, for `context`'s `PLAN:` line (`docs/CLI-CONTRACT.md`, **`context`
+names a paid plan**): a hint for skill text, with no token or account id in it.
+It also keeps `agent-lines-<repository key>.json`, the last How we build reply,
+from which the router names `context`'s `HOW_WE_BUILD:` lines through
+`IMPECCABLE_CONTEXT_HOW_WE_BUILD`, a variable only the router sets (it clears
+any value from outside first).
+
+Only the released binary uses the keychain. `release-engine.yml` builds it with
+`IMPECCABLE_RELEASE_BUILD=1`, which the account crate reads at compile time. Any
+other build (cargo in a checkout, tests, evals) never calls into the keychain.
+macOS treats each fresh unsigned build as a new app and would prompt for the
+item. In such a build the file backend is the default and
+`IMPECCABLE_CREDENTIAL_STORE=keychain` is refused. A sign-in kept in the keychain
+reads as signed out, and `whoami` says to sign in under a scratch `IMPECCABLE_HOME`
+with the file store.
+
+One OS lock (`lock` in that directory) covers login, logout and refresh.
+Every write re-reads under it and bumps the generation; a refresh that finds
+the generation moved adopts the newer tokens instead of reusing its refresh
+token (the service revokes a grant on reuse). `logout` writes the signed-out
+state first (the tombstone), even when nothing was stored, deletes the
+secret, then revokes the refresh token at the service, best effort. A
+`login` still waiting in the browser when a logout lands does not sign the
+machine back in: it revokes the tokens it got and fails.
+
+**Threat model.** These files and the keychain item protect a sign-in from
+other users on the machine and from the network. They do not protect it
+from another process running as the same user, which can read the file
+backend, ask the keychain, or replace the CLI itself.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `IMPECCABLE_ACCOUNT_URL` | The account service origin (the OAuth issuer). `https`, or `http` for a loopback host only. | `https://api.impeccable.style` |
+| `IMPECCABLE_HOME` | Root for account state (and the engine cache). | `~/.impeccable` |
+| `IMPECCABLE_CREDENTIAL_STORE` | `keychain` or `file` for a new sign-in. A sign-in remembers its store, so set it once for `login`. Use `file` where the session has no usable macOS keychain (SSH, a changed `HOME`): `login` names this way out when the keychain refuses. | `keychain` in the released binary on macOS and Windows, `file` elsewhere and in every build from source |
+| `IMPECCABLE_NO_BROWSER` | Truthy: as `login --no-browser`. | unset |
+| `IMPECCABLE_LOGIN_TIMEOUT` | Seconds `login` waits for the browser. | `300` |
+
+## DESIGN.md sync after a full scan (`crates/account/src/design_sync.rs`)
+
+Design health (the `impeccable health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique) is gone, and so are the `impeccable foundations` verb and its results upload: no scan counts or foundations states leave the machine. A signed-in `detect` still feeds one upload, DESIGN.md, under the `design` upload kind, off until the person turns it on.
+
+**When it runs.** All of these must hold:
+- `detect` scanned one local directory that is the top of a git work tree: the working directory or a single directory target, with no `--scope`, no `--cdp`, no piped input, no URL, and no file left unscanned. Hook scans never upload.
+- `CI` is unset or empty, someone is signed in, and the `design` switch is on. These read only the environment, `uploads.json` and the sign-in's `state.json`, before `detect` is asked for a report, so a run that can't upload pays nothing for it. If a pre-upgrade `health.json` recorded `sync: false` or `design: false` (or is unreadable), loading an unmigrated `uploads.json` migrates `design` to off once (`healthMigrated: true`) and never turns anything on.
+- Telemetry is on: no `DO_NOT_TRACK` or `IMPECCABLE_NO_TELEMETRY`, and no `"telemetry": false` in the user config or in the project config of either the working directory or the scanned root. An opt-out says so at most once a day (`Not saved to Impeccable: ...`), never under `--quiet`, `--json` or `--github`.
+
+**Which repository.** `repoKey` is the SHA-256 of the `origin` remote in one spelling (`crates/account/src/repo.rs`): credentials dropped, `git@host:path` and `ssh://` read as `https://host/path`, SSH host aliases read as the host they stand for, scheme and host lower-cased, a GitHub path lower-cased, a trailing `/` and `.git` removed. A repo without `origin` gets a random id instead, kept under `$IMPECCABLE_HOME/health/repos/` by the repo's path (the folder keeps its old name, so those keys never change). `label` is the repo's name: the last path segment of the normalized remote, or the folder's name with no remote at all. A repository that gains an `origin` sends its old key as `was` until one upload lands. Critiques and prototypes name their repository the same way.
+
+**DESIGN.md.** `POST {account}/cli/v1/design` with the root's DESIGN.md (up to 64 KB) and the filtered metadata of its sidecar, only when their digest changed since the last upload from this sign-in (kept as `$IMPECCABLE_HOME/health/repos/<hash>.design`). It needs the `design:write` scope; an older sign-in gets one notice to sign in again. The whole upload has one 2-second budget; a token due for refresh is renewed by the hidden `design-refresh` verb, detached, so the rotation can finish after `detect` stops waiting. The upload holds the design admission lock from its last switch check through the POST and the digest write, and `impeccable uploads off design` takes the same lock, so no upload starts or saves after `off` returns. The first upload of a sign-in says `Saved your DESIGN.md to your account, and again whenever it changes.` and `To stop: impeccable uploads off design` once on stderr.
+
+## Pro dispatch (`crates/account/src/pro`)
+
+A signed-in, entitled machine runs scans (`detect`, its path shorthand,
+`hook`, `hook-before-edit`) on the **Pro engine**: a separate build of this
+CLI with the Pro rule pack linked in through `impeccable::run`. The open
+binary decides in `main` (a Pro build calls `run` and never dispatches) and
+re-runs the same argv on the Pro build with `IMPECCABLE_PRO_CHILD=1`. No
+dispatch for a Pro child, an explicit `IMPECCABLE_BIN`, `IMPECCABLE_PRO=off`,
+or any other verb. A machine that never signed in sees nothing new.
+
+**Refresh** (at `login`, and in a detached hidden `pro-refresh` when a lease
+has under two days left or is missing; at most every ten minutes, hourly
+after "not entitled"). One refresh runs at a time per account: it holds an
+exclusive OS lock on `pro/<engine>-<target>/refresh.lock`, and a scan claims the attempt under
+that lock before it starts one, so of many scans that find a refresh due at
+once, one starts it (a scan that cannot record the attempt starts none). The
+refresh at `login` waits up to a minute for one already running; a
+background one gives way after two seconds.
+
+The network steps run **without the sign-in lock**, so a slow or stalled
+service never holds up `login` or `logout` (token rotation still takes it
+for its one request). Every request has the client's 60 second deadline,
+except the artifact download, which has ten minutes.
+
+1. `GET /cli/v1/manifest?engine=<this version>&target=<os-arch>`
+   (`darwin-arm64`, `linux-x64`, `windows-x64`, ...). The body's exact bytes
+   must verify against `X-Impeccable-Signature` (base64url Ed25519) under a
+   **pinned release key**, then parse as the manifest below with this
+   engine and target. A revision below the **revision floor** is refused.
+2. The artifact is cached by digest at
+   `$IMPECCABLE_HOME/pro/artifacts/<sha256>[.exe]`. A cached file is used
+   only if it is a regular file (no symlink, FIFO or device) of the signed
+   size, owned by this user, not writable by others, and has the signed
+   digest; at most the signed size is read. Otherwise
+   `GET /cli/v1/artifact/<sha256>`, checked for size and digest, written to
+   a freshly created staging file (never through anything planted at its
+   name), then renamed into place.
+3. `POST /cli/v1/lease {artifact_sha256}`: a compact EdDSA JWS, verified
+   against the cached lease keys; on an unknown `kid` (or no cache)
+   `GET /.well-known/impeccable-cli-keys.json` once and verify again. A
+   lease must have `iat` no later than five minutes from now, and `exp`
+   after `iat` by at most seven days (the service's maximum).
+4. **Install**, under the sign-in lock, only if nothing happened since the
+   refresh started that it would undo: the machine is still signed in with
+   the **same sign-in**, no "not entitled" answer was recorded after the
+   refresh started, and no newer revision was accepted. Then
+   `pro/<engine>-<target>/current.json`, one per engine version so two skills pinning different engines never overwrite each other (manifest bytes and signature as served, the lease,
+   and the sign-in it belongs to) is replaced in one write, and the
+   revision floor raised.
+
+A sign-in is `login` in `state.json`: the generation it was made at, kept
+through token refreshes, changed by a new sign-in or a sign-out. Both of
+those clear the Pro state under the sign-in lock (installed manifest, lease,
+"not entitled", the retry clock), and dispatch uses a lease only when it was
+installed for the current sign-in. One account's lease never runs Pro for
+the next one.
+
+`403 not_entitled` forgets the lease and the installed manifest at once;
+`whoami` does the same when it reads `pro: false`. Both take the sign-in
+lock, and record the answer's time, so a refresh already in flight installs
+nothing. `503` answers (`CLI_ARTIFACTS`, `CLI_LEASE_*`, `malformed_release`)
+and network failures keep an existing lease: it runs to its own `exp`
+(offline grace), then the open rules.
+
+The **revision floor** (`$IMPECCABLE_HOME/pro/floor-<engine>-<target>`) is
+the highest `artifact_revision` accepted for this engine and target. It is
+outside the account's Pro state, so forgetting a lease or signing out never
+lowers it, and both refresh and dispatch refuse a revision below it. It is raised under its own lock, so refreshes for two accounts under one home can never lower it.
+
+**Dispatch** (every scan, offline), cheapest checks first: signed in; no
+"not entitled"; an installed manifest for this sign-in that verifies for
+this engine and target, at or above the floor; a lease that verifies (key,
+digest, `iat`, `exp`); and only then the artifact's digest. Any failure runs
+the open engine with one line on stderr saying why. The one exception is an account without Pro ("this account doesn't include them", followed by "See impeccable.style/pricing", which `whoami` also prints). That line comes on every scan a person runs (`detect` or its path shorthand), but never from the edit hooks and never with `--json`, `--github` or `--quiet`, whose output a program reads (`say` in `crates/account/src/pro/mod.rs`, Paul's choice on REN-1553).
+
+**What this protects, and what it does not.** Dispatch runs a Pro build only
+when the release key signed it, the service leased it to this sign-in, and
+the lease is live. That holds against a compromised or misbehaving service
+or network short of the release key. It does not hold against a process
+running as the same user: such a process can write `$IMPECCABLE_HOME`, can
+swap the cached artifact between its check and its execution, can replace
+the cached lease keys (which are trusted on first fetch from the service),
+and can run the cached Pro build directly. Offline licensing is not
+enforced against the machine's owner.
+
+Manifest schema 1 (the release job signs these bytes):
+
+```json
+{ "schema": 1, "key_id": "<release key id>", "engine": "0.1.18",
+  "target": "darwin-arm64", "artifact_revision": 3,
+  "artifact_sha256": "<64 lowercase hex>", "size": 12345678,
+  "pack_version": "<optional>" }
+```
+
+The release keys are compiled in from `scripts/cli-pro-release-keys.json`
+(`{ "<key id>": "<64 hex public key>" }`). It is empty until the first Pro
+release key exists, so every build falls back to the open rules until then.
+A build with the cargo feature `test-release-keys`
+(`cargo build -p impeccable --features test-release-keys`) trusts
+`IMPECCABLE_PRO_RELEASE_KEYS` (same JSON) instead, for tests and local
+rehearsals. It is a build feature rather than a runtime switch so that no
+environment variable can change what a shipped binary trusts; the release
+workflow builds without it.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `IMPECCABLE_PRO` | `off` (or `0`, `false`, `no`): never dispatch. | unset |
+| `IMPECCABLE_PRO_CHILD` | Set by the dispatcher on the Pro child; stops recursion. | unset |
+| `IMPECCABLE_PRO_RELEASE_KEYS` | Release keys JSON, honoured only by `test-release-keys` builds. | unset |

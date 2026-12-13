@@ -77,7 +77,8 @@ fn build_completion_reminder_skips_native_projects() {
     }).to_string());
     let stop = hook::run_stop_hook(&rt(&t.path()), &stop_event(&t.path(), "owner"));
     assert!(stop.stdout.is_empty(), "{}", stop.stdout);
-    assert_eq!(stop.audit["skipped"], "native-platform");
+    // Only the reminder is skipped; the scan still runs over web code (#1644).
+    assert_eq!(stop.audit["skipped"], "no-touched-files");
 }
 
 #[test]
@@ -119,6 +120,72 @@ fn admin_on_and_reset_manage_gemini_without_losing_user_settings() {
     let (out, _, _) = admin_run(&r, &["on"]);
     assert_eq!(t.read(".gemini/settings.json"), "{ \"model\": ");
     assert!(out.contains(".gemini/settings.json"), "{out}");
+}
+
+#[test]
+fn admin_on_status_and_reset_manage_antigravity_named_hooks() {
+    // Z_g / ZpJ: named hooks must count as installed, read as wired, and be
+    // pruned by `reset` and `off`, keeping the user's own hooks and entries.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write(".agent/skills/impeccable/scripts/impeccable", "#!/bin/sh\n");
+    t.write(".agents/hooks.json", &json!({
+        "lint": { "PostToolUse": [{ "matcher": "write_to_file", "hooks": [{ "type": "command", "command": "./lint.sh" }] }] }
+    }).to_string());
+    let (out, _, code) = admin_run(&r, &["on"]);
+    assert_eq!(code, 0);
+    assert!(out.contains(".agent"), "{out}");
+    let manifest: Value = serde_json::from_str(&t.read(".agents/hooks.json")).unwrap();
+    assert_eq!(manifest["lint"]["PostToolUse"][0]["hooks"][0]["command"], "./lint.sh");
+    let cmd = manifest["impeccable"]["Stop"][0]["command"].as_str().unwrap();
+    assert_eq!(cmd, impeccable_context::hook_wiring::antigravity_hook_command(cfg!(windows)));
+    let (status, _, _) = admin_run(&r, &["status"]);
+    let line = status.lines().map(str::trim).find(|l| l.starts_with("wiring .agent:")).unwrap_or_else(|| panic!("{status}"));
+    assert!(!line.contains("not wired"), "{line}");
+
+    // A user's `enabled: false` switches the hook off: not wired.
+    let mut off = manifest.clone();
+    off["impeccable"]["enabled"] = json!(false);
+    t.write(".agents/hooks.json", &off.to_string());
+    assert!(!impeccable_context::hook_wiring::manifest_is_wired(
+        &jsp::join(&[&cwd, ".agents/hooks.json"]),
+        &(impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".agent").unwrap().manifest)(),
+    ));
+    t.write(".agents/hooks.json", &manifest.to_string());
+
+    let (out, _, _) = admin_run(&r, &["reset"]);
+    assert!(out.contains("Removed hook entries from: .agent."), "{out}");
+    let after: Value = serde_json::from_str(&t.read(".agents/hooks.json")).unwrap();
+    assert!(after.get("impeccable").is_none(), "{after}");
+    assert_eq!(after["lint"]["PostToolUse"][0]["hooks"][0]["command"], "./lint.sh");
+}
+
+#[test]
+fn admin_on_writes_the_global_antigravity_hook_for_a_user_skill() {
+    // ZpM: with only the global skill (`~/.gemini/config/skills/impeccable`),
+    // `hooks on` writes `~/.gemini/config/hooks.json` with the install's
+    // command, and `status` reads that file as wired.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    let launcher = jsp::join(&[&cwd, ".test-home", ".gemini", "config", "skills", "impeccable", "scripts", "impeccable"]);
+    t.write(".test-home/.gemini/config/skills/impeccable/scripts/impeccable", "#!/bin/sh\n");
+    let (out, _, code) = admin_run(&r, &["on"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!t.exists(".agents/hooks.json"), "the shared workspace file is not written for a global skill");
+    let global: Value = serde_json::from_str(&t.read(".test-home/.gemini/config/hooks.json")).unwrap();
+    let cmd = global["impeccable"]["Stop"][0]["command"].as_str().unwrap();
+    let expected = if cfg!(windows) {
+        impeccable_context::hook_markers::windows_launcher_hook_command(&launcher, "hook")
+    } else {
+        format!("[ ! -f '{launcher}' ] || '{launcher}' hook")
+    };
+    assert_eq!(cmd, expected);
+    assert_eq!(global["impeccable"]["PostToolUse"][0]["hooks"][0]["command"], Value::String(expected));
+    let (status, _, _) = admin_run(&r, &["status"]);
+    let line = status.lines().map(str::trim).find(|l| l.starts_with("wiring .agent:")).unwrap_or_else(|| panic!("{status}"));
+    assert!(!line.contains("not wired"), "{line}");
 }
 
 #[test]
@@ -521,7 +588,7 @@ fn cursor_additional_context_stays_under_cursors_cap() {
     let cwd = t.path();
     t.write(".impeccable/config.json", r#"{"hook":{"perEditRules":"all","limits":{"maxChars":50000,"maxFindings":1000}}}"#);
     let css: String = (0..400)
-        .map(|i| format!(".c{i} {{ border-left: 4px solid #6366f1; border-radius: 8px; background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }}\n"))
+        .map(|i| format!(".c{i} {{ border-left: 4px solid #{:06x}; border-radius: 8px; background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }}\n", 0x630000 + i))
         .collect();
     let file = t.write("src/many.css", &css);
     let r = rt(&cwd);
@@ -586,7 +653,7 @@ fn monorepo_design_local_document_and_disabled_config_do_not_inherit() {
 
 #[test]
 fn monorepo_design_batch_notes_follow_the_displayed_file() {
-    for mode in ["post-fresh", "post-pending", "post-clean", "stop"] {
+    for mode in ["post-fresh", "post-clean", "stop"] {
         for stale_app in ["a", "b"] {
             let t = monorepo_design_fixture(true);
             let cwd = t.path();
@@ -595,9 +662,6 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
             let a = t.write("apps/a/src/probe.css", source);
             let b = t.write("apps/b/src/probe.css", ".probe { color: #224466; }");
             let r = rt(&cwd);
-            if mode == "post-pending" {
-                hook::run_hook(&r, &edit_event(&cwd, &a, "s1"));
-            }
             let sidecar = t.write(if stale_app == "a" { "apps/a/.impeccable/design.json" }
                 else { ".impeccable/design.json" }, "{}");
             std::fs::File::options().write(true).open(sidecar).unwrap()
@@ -614,8 +678,12 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
                         "*** Begin Patch\n*** Update File: {a}\n*** Update File: {b}\n*** End Patch")}});
                 hook::run_hook(&r, &event.to_string()).stdout
             };
-            assert!(out.contains("apps/a/src/probe.css"), "{mode}: {out}");
-            assert_eq!(out.contains("DESIGN.md is newer"), stale_app == "a", "{mode}: {out}");
+            if mode == "post-clean" {
+                assert!(out.is_empty(), "{mode} must print nothing on a clean edit: {out}");
+            } else {
+                assert!(out.contains("apps/a/src/probe.css"), "{mode}: {out}");
+                assert_eq!(out.contains("DESIGN.md is newer"), stale_app == "a", "{mode}: {out}");
+            }
         }
     }
 }
@@ -634,6 +702,8 @@ fn stop_baseline_import_only_edit_does_not_blame_existing_font() {
     let t = Tmp::new();
     let cwd = t.path();
     t.write("package.json", "{}");
+    // A plain .ts scans only in a project that uses Impeccable (#1237).
+    t.write("PRODUCT.md", "# Product\n");
     // This is the actual working-tree preimage, not HEAD (which might differ).
     let before = "import dead from 'dead';\nconst report = `<style>body { font-family: Fraunces; }</style>`;\n";
     let after = before.replacen("import dead from 'dead';\n", "", 1);
@@ -662,7 +732,7 @@ fn stop_baseline_reports_new_findings_and_keeps_first_preimage() {
     hook::run_hook(&r, &edit_with_original(&cwd, &file, "s1", SIDE_TAB_CSS, SIDE_TAB_CSS, &second));
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
     assert!(stop.stdout.contains("[side-tab]"));
-    assert!(stop.stdout.contains("[new]"), "{}", stop.stdout);
+    assert!(!stop.stdout.contains("[attribution unknown]"), "{}", stop.stdout);
     assert_eq!(stop.audit["newFindings"], json!(1));
 }
 
@@ -694,7 +764,7 @@ fn a_per_edit_pass_keeps_what_stop_already_reported() {
 }
 
 #[test]
-fn stop_baseline_missing_or_mismatched_preimage_stays_unknown() {
+fn stop_baseline_missing_or_mismatched_preimage_reports_without_attribution_unknown() {
     for original in [None, Some("not the actual preimage")] {
         let t = Tmp::new();
         let cwd = t.path();
@@ -705,9 +775,9 @@ fn stop_baseline_missing_or_mismatched_preimage_stays_unknown() {
             .unwrap_or_else(|| edit_event(&cwd, &file, "s1"));
         hook::run_hook(&r, &event);
         let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-        assert!(stop.stdout.contains("[attribution unknown]"), "{}", stop.stdout);
-        assert!(stop.stdout.contains("may predate this session"));
-        assert_eq!(stop.audit["unknownFindings"], json!(1));
+        assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
+        assert!(!stop.stdout.contains("[attribution unknown]"), "{}", stop.stdout);
+        assert!(!stop.stdout.contains("may predate this session"), "{}", stop.stdout);
     }
 }
 
@@ -723,12 +793,13 @@ fn stop_baseline_existing_debt_fixed_then_reintroduced_is_new() {
     t.write("card.css", SIDE_TAB_CSS);
     hook::run_hook(&r, &edit_with_original(&cwd, &file, "s1", clean, clean, SIDE_TAB_CSS));
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert!(stop.stdout.contains("[new]"), "{}", stop.stdout);
+    assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
     assert_eq!(stop.audit["preExistingFindings"], json!(0));
+    assert_eq!(stop.audit["newFindings"], json!(1));
 }
 
 #[test]
-fn stop_baseline_late_preimage_does_not_relabel_unknown_debt() {
+fn stop_baseline_late_preimage_does_not_suppress_unbaselined_debt() {
     let t = Tmp::new();
     let cwd = t.path();
     t.write("package.json", "{}");
@@ -739,12 +810,12 @@ fn stop_baseline_late_preimage_does_not_relabel_unknown_debt() {
     t.write("card.css", &second);
     hook::run_hook(&r, &edit_with_original(&cwd, &file, "s1", SIDE_TAB_CSS, SIDE_TAB_CSS, &second));
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert_eq!(stop.audit["unknownFindings"], json!(1));
+    assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
     assert_eq!(stop.audit["preExistingFindings"], json!(0));
 }
 
 #[test]
-fn stop_baseline_keeps_indirect_stylesheet_findings_unknown() {
+fn stop_skips_unedited_indirect_companion_stylesheet() {
     let t = Tmp::new();
     let cwd = t.path();
     t.write("package.json", "{}");
@@ -755,9 +826,7 @@ fn stop_baseline_keeps_indirect_stylesheet_findings_unknown() {
     let r = rt(&cwd);
     hook::run_hook(&r, &edit_with_original(&cwd, &file, "s1", before, "Before", "After"));
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
-    assert_eq!(stop.audit["unknownFindings"], json!(1));
-    assert_eq!(stop.audit["preExistingFindings"], json!(0));
+    assert!(stop.stdout.is_empty(), "unedited companion stylesheet must not fire at Stop: {}", stop.stdout);
 }
 
 #[test]
@@ -776,8 +845,8 @@ fn stop_baseline_extra_identical_occurrence_is_not_suppressed() {
 }
 
 #[test]
-fn stop_baseline_write_create_is_new_but_missing_update_preimage_is_unknown() {
-    for (kind, expected) in [("create", "newFindings"), ("update", "unknownFindings")] {
+fn stop_baseline_write_create_is_new_and_missing_update_preimage_still_reports() {
+    for (kind, expected_new) in [("create", 1), ("update", 0)] {
         let t = Tmp::new();
         let cwd = t.path();
         t.write("package.json", "{}");
@@ -788,12 +857,14 @@ fn stop_baseline_write_create_is_new_but_missing_update_preimage_is_unknown() {
             "tool_response": {"type": kind, "filePath": file, "content": SIDE_TAB_CSS, "originalFile": null}}).to_string();
         hook::run_hook(&r, &event);
         let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-        assert_eq!(stop.audit[expected], json!(1));
+        assert!(stop.stdout.contains("[side-tab]"), "{kind}: {}", stop.stdout);
+        assert!(!stop.stdout.contains("[attribution unknown]"), "{kind}: {}", stop.stdout);
+        assert_eq!(stop.audit["newFindings"], json!(expected_new));
     }
 }
 
 #[test]
-fn stop_baseline_unknown_notice_respects_small_output_budget() {
+fn stop_output_respects_small_budget_and_stale_sidecar_notice() {
     for (budget, stale) in [(500, false), (500, true), (8000, true)] {
         let t = Tmp::new();
         let cwd = t.path();
@@ -803,7 +874,6 @@ fn stop_baseline_unknown_notice_respects_small_output_budget() {
         let r = rt(&cwd);
         hook::run_hook(&r, &edit_event(&cwd, &file, "s1"));
         if stale {
-            // Make the notice eligible only at Stop; no sleeps or clock races.
             t.write("DESIGN.md", "---\nname: Test\n---\n");
             let sidecar = t.write(".impeccable/design.json", "{}");
             std::fs::File::options().write(true).open(sidecar).unwrap()
@@ -814,59 +884,20 @@ fn stop_baseline_unknown_notice_respects_small_output_budget() {
         let output: Value = serde_json::from_str(&stop.stdout).unwrap();
         let text = output["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
         assert!(text.encode_utf16().count() <= budget, "{text}");
-        assert!(text.contains("may predate this session"));
+        assert!(!text.contains("may predate this session"), "{text}");
+        assert!(!text.contains("[attribution unknown]"), "{text}");
         assert!(text.contains("[side-tab]"), "{text}");
-        assert!(text.contains("[attribution unknown]"), "{text}");
         assert!(text.contains("card.css"), "{text}");
         if stale {
-            assert_eq!(text.contains("DESIGN.md is newer"), budget > 500, "{text}");
+            assert_eq!(text.contains("DESIGN.md is newer"), true, "{text}");
             let cache: Value = serde_json::from_str(&t.read(".impeccable/hook.cache.json")).unwrap();
-            assert_eq!(cache["sessions"]["s1"]["designNoteShown"] == json!(true), budget > 500);
+            assert_eq!(cache["sessions"]["s1"]["designNoteShown"], json!(true));
         }
     }
 }
 
 #[test]
-fn stop_baseline_deduplicated_unknown_does_not_add_notice_to_new_finding() {
-    let t = Tmp::new();
-    let cwd = t.path();
-    t.write("package.json", "{}");
-    let r = rt(&cwd);
-    let old = t.write("old/card.css", SIDE_TAB_CSS);
-    hook::run_hook(&r, &edit_event(&cwd, &old, "s1"));
-    assert!(hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout.contains("[attribution unknown]"));
-    let new = t.write("new/card.css", SIDE_TAB_CSS);
-    // Use a verified create event (an empty Edit preimage is not trusted).
-    let create = json!({"cwd": cwd, "session_id": "s1", "tool_name": "Write",
-        "tool_input": {"file_path": new, "content": SIDE_TAB_CSS},
-        "tool_response": {"type": "create", "filePath": new, "content": SIDE_TAB_CSS, "originalFile": null}}).to_string();
-    hook::run_hook(&r, &create);
-    let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert_eq!(stop.audit["unknownFindings"], json!(1), "audit retains the full scan");
-    assert!(stop.stdout.contains("[new]"), "{}", stop.stdout);
-    assert!(!stop.stdout.contains("may predate this session"), "{}", stop.stdout);
-}
-
-#[test]
-fn stop_baseline_capped_unknown_does_not_add_notice_to_new_finding() {
-    let t = Tmp::new();
-    let cwd = t.path();
-    t.write("package.json", "{}");
-    t.write(".impeccable/config.json", r#"{"hook":{"limits":{"maxFindings":1}}}"#);
-    let r = rt(&cwd);
-    let new = t.write("new/card.css", SIDE_TAB_CSS);
-    hook::run_hook(&r, &edit_with_original(&cwd, &new, "s1", ".card {}", ".card {}", SIDE_TAB_CSS));
-    let old = t.write("old/card.css", SIDE_TAB_CSS);
-    hook::run_hook(&r, &edit_event(&cwd, &old, "s1"));
-    let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert_eq!(stop.audit["unknownFindings"], json!(1));
-    assert!(stop.stdout.contains("[new]"), "{}", stop.stdout);
-    assert!(!stop.stdout.contains("[attribution unknown]"), "{}", stop.stdout);
-    assert!(!stop.stdout.contains("may predate this session"), "{}", stop.stdout);
-}
-
-#[test]
-fn stop_baseline_small_grouped_output_keeps_finding_and_attribution() {
+fn stop_small_grouped_output_keeps_finding_without_attribution_banner() {
     let t = Tmp::new();
     let cwd = t.path();
     t.write("package.json", "{}");
@@ -881,41 +912,8 @@ fn stop_baseline_small_grouped_output_keeps_finding_and_attribution() {
     let text = output["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert!(text.encode_utf16().count() <= 500, "{text}");
     assert!(text.contains("[side-tab]"), "{text}");
-    assert!(text.contains("[attribution unknown]"), "{text}");
-    assert!(text.contains("may predate this session"), "{text}");
-}
-
-#[test]
-fn stop_baseline_dropped_notice_reclaims_its_rendering_budget() {
-    for max_findings in [1, 5] {
-        let t = Tmp::new();
-        let cwd = t.path();
-        t.write("package.json", "{}");
-        t.write(".impeccable/config.json", &json!({"hook":{"limits":{"maxChars":500,"maxFindings":max_findings}}}).to_string());
-        let r = rt(&cwd);
-        let new = t.write("new/card.css", SIDE_TAB_CSS);
-        hook::run_hook(&r, &edit_with_original(&cwd, &new, "s1", ".card {}", ".card {}", SIDE_TAB_CSS));
-        let old = t.write("old/card.css", SIDE_TAB_CSS);
-        hook::run_hook(&r, &edit_event(&cwd, &old, "s1"));
-        let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-        let output: Value = serde_json::from_str(&stop.stdout).unwrap();
-        let text = output["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-        let groups: Vec<Group> = [(new, "[new]"), (old, "[attribution unknown]")].into_iter().map(|(file_path, label)| {
-            let mut findings = detector_detect_text(SIDE_TAB_CSS, &file_path, &HookScanOptions::default());
-            for f in &mut findings { f.name = format!("{label} {}", f.name); }
-            Group { file_path, findings }
-        }).collect();
-        let mut config = read_config(&cwd);
-        // Unknown is not displayed at this budget. All available space goes
-        // to the known-new prefix, rather than a discarded notice.
-        config.limits.max_findings = 1.0;
-        let expected = render_grouped_template(&r, &groups, &config, &RenderOpts {
-            cwd: Some(cwd), short_footer: false, reserve_chars: 0.0,
-        });
-        assert_eq!(text, expected, "maxFindings={max_findings}");
-        assert!(text.contains("[new] Side-tab accent border"), "{text}");
-        assert!(!text.contains("may predate this session"), "{text}");
-    }
+    assert!(!text.contains("[attribution unknown]"), "{text}");
+    assert!(!text.contains("may predate this session"), "{text}");
 }
 
 #[test]
@@ -970,7 +968,8 @@ fn stop_baseline_untrusted_shapes_do_not_suppress_findings() {
         hook::run_hook(&r, &event.to_string());
         let session = if variant == "no-session" { "unknown" } else { "s1" };
         let stop = hook::run_stop_hook(&r, &stop_event(&cwd, session));
-        assert!(stop.stdout.contains("[attribution unknown]"), "{variant}: {}", stop.stdout);
+        assert!(stop.stdout.contains("[side-tab]"), "{variant}: {}", stop.stdout);
+        assert!(!stop.stdout.contains("[attribution unknown]"), "{variant}: {}", stop.stdout);
         assert_eq!(stop.audit["preExistingFindings"], json!(0), "{variant}");
     }
 }
@@ -987,7 +986,7 @@ fn stop_baseline_scan_suppression_discards_exemptions() {
         hook::run_hook(&r, &event);
     }
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert_eq!(stop.audit["unknownFindings"], json!(1));
+    assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
     assert_eq!(stop.audit["preExistingFindings"], json!(0));
 }
 
@@ -1053,6 +1052,7 @@ fn sensitive_and_generated_paths() {
         "/x/coverage/report.html",
         "/x/site/public/js/generated/counts.js",
         "/x/src/generated/schema.ts",
+        "/x/.impeccable/mocks/decision/option-a.html",
     ] {
         assert!(is_generated_path(p), "expected generated: {p}");
     }
@@ -1061,6 +1061,7 @@ fn sensitive_and_generated_paths() {
         "/x/src/generated-utils.ts",
         "/x/src/components/CodeGenerator.tsx",
         "/x/src/ui/regenerate-button.jsx",
+        "/x/node_modules-free/.impeccable-live/v1.html",
     ] {
         assert!(!is_generated_path(p), "unexpected generated: {p}");
     }
@@ -1214,6 +1215,12 @@ fn cache_round_trip_and_gc() {
     let keys = finding_cache_keys(&both);
     assert_eq!(dedupe_against_cache(&both, &keys, &mut cache2, "s", "/x/a.tsx").len(), 1);
     assert_eq!(finding_cache_keys(&[f("gradient-text", 5.0, "G", "d", "s")]), finding_cache_keys(&[g.clone()]));
+    // a line-less page copy of a located finding is that finding (#1597)
+    let page_copy = f("gradient-text", 0.0, "G", "d", "s");
+    let keys = finding_cache_keys(&[g.clone(), page_copy.clone()]);
+    assert_eq!(keys[0], keys[1]);
+    let keys = finding_cache_keys(&[page_copy.clone(), g.clone(), f("gradient-text", 9.0, "G", "d", "s")]);
+    assert_eq!((keys[0] == keys[1], keys[1] == keys[2]), (true, false));
     // same-line value-specific findings stay distinct
     let mut a = f("overused-font", 1.0, "O", "d", "font-family: Inter");
     a.extras.insert("ignoreValue".into(), json!("Inter"));
@@ -1393,9 +1400,9 @@ fn render_template_caps_and_footers() {
     // single quotes under sh, double quotes on Windows.
     let self_cmd = quote_command_arg("/opt/bin/impeccable", cfg!(windows));
     assert!(text.contains(&format!(
-        "Run `{self_cmd} hooks ignore-value <rule> \"<value>\" --reason \"<who decided: evidence>\"`"
+        "run `{self_cmd} hooks ignore-value <rule> \"<value>\" --reason \"<why>\"`"
     )));
-    assert!(text.contains("Full suppression ladder: /impeccable hooks."));
+    assert!(text.contains("ask before `ignore-file`/`ignore-rule`."));
     let short = render_template(
         &r,
         &many[..1],
@@ -1406,9 +1413,8 @@ fn render_template_caps_and_footers() {
             ..opts("/x")
         },
     );
-    assert!(short.contains("Triage per the session policy"));
-    assert!(short.contains("`impeccable hooks ignore-value`"));
-    assert!(!short.contains("Triage each finding"));
+    assert!(short.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."));
+    assert!(!short.contains("ask before `ignore-file`/`ignore-rule`"));
     let zero = render_template(
         &r,
         &[f("side-tab", 0.0, "X", "d", "s")],
@@ -1539,7 +1545,7 @@ fn render_template_clamps_inside_budget_and_keeps_policy() {
         },
     );
     assert!(text.chars().count() <= 500, "{}", text.chars().count());
-    assert!(text.ends_with("unsure, leave it with a reason."));
+    assert!(text.ends_with("or note why left."));
     let huge: Vec<Finding> = (0..5)
         .map(|i| f("side-tab", (i + 1) as f64, "X", &"y".repeat(2000), "s"))
         .collect();
@@ -1548,7 +1554,7 @@ fn render_template_clamps_inside_budget_and_keeps_policy() {
     let one = render_template(&r, &huge[..1], "/x/a.tsx", &c, &opts("/x"));
     assert!(one.chars().count() <= 500);
     assert!(one.contains("[side-tab]"));
-    assert!(one.contains("Triage per the session policy"));
+    assert!(one.contains("Fix real issues, suppress false positives via `ignore-value`"));
     let three: Vec<Finding> = (1..=3)
         .map(|l| f("side-tab", l as f64, "X", "short issue", "s"))
         .collect();
@@ -1557,7 +1563,7 @@ fn render_template_clamps_inside_budget_and_keeps_policy() {
     for l in ["- L1 ", "- L2 ", "- L3 "] {
         assert!(text.contains(l), "{l} survives");
     }
-    assert!(text.contains("Triage per the session policy"));
+    assert!(text.contains("Fix real issues"));
     // grouped render: global cap of 5 across files, per-file "more" line
     let groups = vec![
         Group {
@@ -1725,13 +1731,8 @@ fn run_hook_fresh_then_pending_then_stop() {
     assert_eq!(one.audit["freshFindings"], json!(1));
     assert!(t.exists(".impeccable/hook.cache.json"));
     let two = hook::run_hook(&r, &ev);
-    assert!(two
-        .stdout
-        .contains("Still has 1 finding(s) flagged earlier this session (gradient-text:1)"));
-    assert_eq!(audit_str(&two.audit, "kind"), Some("pending"));
-    assert!(two
-        .stdout
-        .contains("Handle them before finalizing — the previous reminder still applies."));
+    assert_eq!(two.stdout, "", "already-reported finding stays silent on repeat edit");
+    assert_eq!(audit_str(&two.audit, "skipped"), Some("already-reported"));
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
     assert!(stop.stdout.contains("\"hookEventName\":\"Stop\""));
     assert!(
@@ -1743,8 +1744,9 @@ fn run_hook_fresh_then_pending_then_stop() {
         "already reported per edit"
     );
     assert!(
-        stop.stdout.contains("Triage per the session policy"),
-        "short footer after the first fire"
+        stop.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."),
+        "short footer after the first fire: {}",
+        stop.stdout
     );
     // 3c442af7: the Stop pass now syncs the remembered set to the live scan
     // (including the per-edit-surfaced gradient-text), so a second Stop with
@@ -1783,9 +1785,13 @@ fn run_hook_acks_and_quiet_modes() {
     let clean = t.write("src/Clean.tsx", "export const A = () => <p>hi</p>;\n");
     let ev = edit_event(&cwd, &clean, "s1");
     let one = hook::run_hook(&r, &ev);
-    assert!(one
-        .stdout
-        .contains("No deterministic design-quality issues found"));
+    assert!(
+        one.stdout.is_empty(),
+        "clean edit must print nothing: {}",
+        one.stdout
+    );
+    assert_eq!(audit_str(&one.audit, "kind"), Some("clean"));
+    assert_eq!(one.audit["emitted"], json!(false));
     assert!(
         !t.exists(".impeccable"),
         "clean edit in a project without a footprint writes nothing"
@@ -1793,12 +1799,14 @@ fn run_hook_acks_and_quiet_modes() {
     std::fs::create_dir_all(t.0.join(".impeccable")).unwrap();
     let one = hook::run_hook(&r, &ev);
     assert_eq!(audit_str(&one.audit, "kind"), Some("clean"));
+    assert!(one.stdout.is_empty());
     let two = hook::run_hook(&r, &ev);
-    assert_eq!(audit_str(&two.audit, "skipped"), Some("clean-ack-deduped"));
+    assert_eq!(audit_str(&two.audit, "kind"), Some("clean"));
     assert!(two.stdout.is_empty());
     let ts = t.write("src/util.ts", "export const x = 1;\n");
     let three = hook::run_hook(&r, &edit_event(&cwd, &ts, "s1"));
-    assert_eq!(audit_str(&three.audit, "skipped"), Some("non-ui-ack"));
+    assert_eq!(audit_str(&three.audit, "kind"), Some("clean"));
+    assert!(three.stdout.is_empty());
     let ts_slop = t.write("src/slop.ts", "const s = `.t{background: linear-gradient(90deg,#f00,#00f); -webkit-background-clip: text; color: transparent;}`;\n");
     let four = hook::run_hook(&r, &edit_event(&cwd, &ts_slop, "s1"));
     assert!(
@@ -1888,9 +1896,8 @@ fn run_hook_symlinked_cwd_and_umbrella_launch() {
     std::os::unix::fs::symlink(format!("{root}/realproj"), &link).unwrap();
     let res = hook::run_hook(&r, &edit_event(&link, &file, "sym"));
     assert_ne!(audit_str(&res.audit, "skipped"), Some("outside-project"));
-    assert!(res
-        .stdout
-        .contains("No deterministic design-quality issues found"));
+    assert_eq!(audit_str(&res.audit, "kind"), Some("clean"));
+    assert!(res.stdout.is_empty(), "{}", res.stdout);
     // umbrella: cwd has no marker; the child project gets the cache
     t.write("app/package.json", "{}");
     let css = t.write("app/src/a.css", GRADIENT_CSS);
@@ -2032,12 +2039,8 @@ fn run_hook_co_located_styles_and_tiering_config() {
         r#"{"detector":{"ignoreRules":["gradient-text"]}}"#,
     );
     let res = hook::run_hook(&r, &edit_event(&cwd, &app, "s5"));
-    assert!(
-        res.stdout
-            .contains("No deterministic design-quality issues found"),
-        "{}",
-        res.stdout
-    );
+    assert_eq!(audit_str(&res.audit, "kind"), Some("clean"));
+    assert!(res.stdout.is_empty(), "{}", res.stdout);
     // native platform gate
     t.write("PRODUCT.md", "# P\n\n## Platform\nios and android\n");
     let res = hook::run_hook(&r, &edit_event(&cwd, &app, "s6"));
@@ -2453,7 +2456,8 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
     assert!(out.ends_with("Installed or repaired hook manifests for: .claude, .agents, .cursor, .github.\n"), "{out}");
 
     let claude: Value = serde_json::from_str(&t.read(".claude/settings.local.json")).unwrap();
-    let cmd = "\"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" hook";
+    let cmd = "[ ! -f \"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" ] || \"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" hook";
+    assert_eq!(claude["hooks"]["SessionStart"][0]["hooks"][0]["command"], json!(cmd));
     assert_eq!(claude["hooks"]["PostToolUse"][0]["hooks"][0]["command"], json!(cmd));
     assert_eq!(claude["hooks"]["Stop"][0]["hooks"][0]["command"], json!(cmd));
     assert!(claude["hooks"]["PostToolUse"][0]["hooks"][0].get("commandWindows").is_none());
@@ -2461,14 +2465,14 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
 
     let codex: Value = serde_json::from_str(&t.read(".codex/hooks.json")).unwrap();
     let entry = &codex["hooks"]["PostToolUse"][0]["hooks"][0];
-    assert_eq!(entry["command"], json!("\".agents/skills/impeccable/scripts/impeccable\" hook"));
+    assert_eq!(entry["command"], json!("[ ! -f \".agents/skills/impeccable/scripts/impeccable\" ] || \".agents/skills/impeccable/scripts/impeccable\" hook"));
     assert_eq!(entry["commandWindows"], json!(r#"cmd /c if exist ".agents\skills\impeccable\scripts\impeccable.cmd" ".agents\skills\impeccable\scripts\impeccable.cmd" hook"#));
     assert_eq!(
         entry.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
         vec!["type", "command", "commandWindows", "timeout", "statusMessage"]
     );
     let stop = &codex["hooks"]["Stop"][0]["hooks"][0];
-    assert_eq!(stop["command"], json!("\".agents/skills/impeccable/scripts/impeccable\" hook"));
+    assert_eq!(stop["command"], json!("[ ! -f \".agents/skills/impeccable/scripts/impeccable\" ] || \".agents/skills/impeccable/scripts/impeccable\" hook"));
     assert_eq!(stop["commandWindows"], json!(r#"cmd /c if exist ".agents\skills\impeccable\scripts\impeccable.cmd" ".agents\skills\impeccable\scripts\impeccable.cmd" hook"#));
     assert_eq!(stop["timeout"], json!(30));
 
@@ -2476,7 +2480,7 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
     assert_eq!(
         cursor,
         json!({"version": 1, "hooks": {"postToolUse": [{
-            "command": "\".cursor/skills/impeccable/scripts/impeccable\" hook",
+            "command": "[ ! -f \".cursor/skills/impeccable/scripts/impeccable\" ] || \".cursor/skills/impeccable/scripts/impeccable\" hook",
             "matcher": "^Write$",
             "timeout": 5,
         }]}})
@@ -2484,7 +2488,7 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
     let github: Value = serde_json::from_str(&t.read(".github/hooks/impeccable.json")).unwrap();
     assert_eq!(
         github["hooks"]["postToolUse"][0]["bash"],
-        json!("\"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" hook")
+        json!("[ ! -f \"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" ] || \"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" hook")
     );
 
     // A second `on` is a no-op against the manifests it just wrote.
@@ -2495,7 +2499,7 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
 fn expected_user_claude_hook_command(home: &str) -> String {
     let launcher = jsp::join(&[home, ".claude", "skills", "impeccable", "scripts", "impeccable"]);
     let q = if cfg!(windows) {
-        serde_json::to_string(&launcher).unwrap()
+        serde_json::to_string(&launcher.replace('\\', "/")).unwrap()
     } else {
         format!("'{}'", launcher.replace('\'', "'\\''"))
     };
@@ -2695,7 +2699,7 @@ fn admin_on_moves_the_retired_cursor_gate_to_post_tool_use() {
             "preToolUse": [{"command": "./audit.sh", "matcher": "Shell"}],
             "stop": [{"command": "./notify.sh"}],
             "postToolUse": [{
-                "command": "\".cursor/skills/impeccable/scripts/impeccable\" hook",
+                "command": "[ ! -f \".cursor/skills/impeccable/scripts/impeccable\" ] || \".cursor/skills/impeccable/scripts/impeccable\" hook",
                 "matcher": "^Write$",
                 "timeout": 5,
             }],
@@ -2751,7 +2755,7 @@ fn admin_on_repairs_legacy_mjs_manifests_to_the_launcher_form() {
     assert_eq!(post[0]["hooks"][0]["command"], json!("echo other"));
     assert_eq!(
         post[1]["hooks"][0]["command"],
-        json!("\"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" hook")
+        json!("[ ! -f \"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" ] || \"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" hook")
     );
     // Upstream 611147a3: the repaired Claude group must exist and carry the
     // current Edit|Write matcher (MultiEdit is retired; see 55fb8e8).
@@ -2777,6 +2781,31 @@ fn admin_on_repairs_legacy_mjs_manifests_to_the_launcher_form() {
     assert_eq!(local["hooks"]["PostToolUse"][0]["hooks"][0]["command"], json!("echo other"));
     assert!(local["hooks"].get("Stop").is_none());
     assert_eq!(local["permissions"]["allow"], json!(["Bash(ls)"]));
+}
+
+/// A Grok manifest an earlier `hooks on` wrote carried Claude's description
+/// and no guard; a re-run leaves what a fresh install writes (#1307).
+#[test]
+fn admin_on_repairs_an_old_grok_manifest_to_the_installer_form() {
+    let t = Tmp::new();
+    let r = rt(&t.path());
+    std::fs::create_dir_all(t.0.join(".grok/skills/impeccable")).unwrap();
+    let bare = "\".grok/skills/impeccable/scripts/impeccable\" hook";
+    t.write(".grok/hooks/impeccable.json", &json!({
+        "description": impeccable_context::hook_wiring::CLAUDE_MANIFEST_DESCRIPTION,
+        "hooks": {
+            "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": bare, "timeout": 5, "statusMessage": "Checking UI changes" }] }],
+            "Stop": [{ "hooks": [{ "type": "command", "command": bare, "timeout": 30, "statusMessage": "Design deep pass" }] }]
+        }
+    }).to_string());
+    let (out, _, code) = admin_run(&r, &["on"]);
+    assert_eq!(code, 0, "{out}");
+    let repaired = t.read(".grok/hooks/impeccable.json");
+    assert!(!repaired.contains("\"description\""), "{repaired}");
+    if !cfg!(windows) {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hook-manifests/grok-hooks.json");
+        assert_eq!(repaired.trim_end(), std::fs::read_to_string(fixture).unwrap().trim_end());
+    }
 }
 
 // ── Grok Build + Codex (#646, #603, upstream 35ae0733/bfe634e2/3c442af7/c9e7cd8a) ──
@@ -2857,9 +2886,178 @@ fn grok_post_tool_use_scans_and_stop_reports_everything() {
 }
 
 #[test]
-fn stop_cache_syncs_after_clean_scan_so_reintroductions_fire() {
-    // 3c442af7: a finding that was fixed and then reintroduced must fire
-    // again — the clean Stop in between rewrites the remembered set.
+fn antigravity_harness_detection_and_lifecycle() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    let css = t.write("src/a.css", MIXED_CSS);
+
+    let post_val = json!({
+        "hookEventName": "PostToolUse",
+        "conversationId": "agy-1",
+        "workspacePaths": [cwd],
+        "cwd": cwd,
+        "toolCall": { "id": "t1", "name": "edit_file", "args": { "Path": css } },
+    });
+    let post_map = post_val.as_object().unwrap();
+    assert_eq!(resolve_harness(&r, Some(post_map)), "antigravity");
+    assert!(!is_stop_event(post_map));
+
+    let one = hook::run_hook(&r, &post_val.to_string());
+    assert_eq!(one.stdout, "{}");
+    assert_eq!(audit_str(&one.audit, "harness"), Some("antigravity"));
+
+    // Stop reports both immediate and deferred findings with decision: "continue".
+    let stop_val = json!({
+        "hookEventName": "Stop",
+        "conversationId": "agy-1",
+        "workspacePaths": [cwd],
+        "cwd": cwd,
+        "terminationReason": "NO_TOOL_CALL",
+        "continuationActive": false,
+    });
+    assert!(is_stop_event(stop_val.as_object().unwrap()));
+    let deep = hook::run_stop_hook(&r, &stop_val.to_string());
+    let parsed: Value = serde_json::from_str(&deep.stdout).unwrap();
+    assert_eq!(parsed["decision"], "continue");
+    let reason = parsed["reason"].as_str().unwrap();
+    assert!(reason.contains("[gradient-text]") && reason.contains("[side-tab]"), "{reason}");
+
+    // Non-NO_TOOL_CALL terminationReason is skipped.
+    let canceled = json!({
+        "hookEventName": "Stop",
+        "conversationId": "agy-1",
+        "cwd": cwd,
+        "terminationReason": "USER_CANCELED",
+    }).to_string();
+    let second = hook::run_stop_hook(&r, &canceled);
+    assert_eq!(second.stdout, "");
+    assert_eq!(audit_str(&second.audit, "skipped"), Some("stop-reason"));
+
+    // continuationActive: true guards against re-entry loops.
+    let active = json!({
+        "hookEventName": "Stop",
+        "conversationId": "agy-1",
+        "cwd": cwd,
+        "terminationReason": "NO_TOOL_CALL",
+        "continuationActive": true,
+    }).to_string();
+    let re = hook::run_stop_hook(&r, &active);
+    assert_eq!(audit_str(&re.audit, "skipped"), Some("stop-hook-active"));
+}
+
+fn agy_post(cwd: &str, file: &str, call: Value) -> Value {
+    let mut tool_call = json!({ "name": "write_to_file", "args": { "TargetFile": file } });
+    if !call.is_null() {
+        tool_call["id"] = call;
+    }
+    json!({
+        "conversationId": "agy-fresh",
+        "workspacePaths": [cwd],
+        "stepIdx": 3,
+        "toolCall": tool_call,
+    })
+}
+
+#[test]
+fn antigravity_fresh_project_stop_reports_immediate_only_findings() {
+    // Z_m: Antigravity ignores PostToolUse stdout, so its fresh findings are
+    // never emitted there. In a project with no `.impeccable/` and nothing
+    // deferred the cache used to be dropped, and Stop saw no touched file.
+    for css in [GRADIENT_CSS, SIDE_TAB_CSS] {
+        let t = Tmp::new();
+        let cwd = t.path();
+        let r = rt(&cwd);
+        let file = t.write("src/a.css", css);
+        assert!(!std::path::Path::new(&jsp::join(&[&cwd, ".impeccable"])).exists());
+        let post = hook::run_hook(&r, &agy_post(&cwd, &file, json!("c1")).to_string());
+        assert_eq!(post.stdout, "{}");
+        // Documented Stop input: no event name, no toolCall.
+        let stop = json!({
+            "conversationId": "agy-fresh",
+            "workspacePaths": [cwd],
+            "terminationReason": "model_stop",
+            "fullyIdle": true,
+        });
+        assert!(is_stop_event(stop.as_object().unwrap()));
+        let res = hook::run_stop_hook(&r, &stop.to_string());
+        let parsed: Value = serde_json::from_str(&res.stdout).unwrap_or_else(|_| panic!("{css}: {:?}", res.audit));
+        assert_eq!(parsed["decision"], "continue");
+        let reason = parsed["reason"].as_str().unwrap();
+        assert!(reason.contains("[gradient-text]") || reason.contains("[side-tab]"), "{reason}");
+    }
+}
+
+#[test]
+fn antigravity_root_comes_from_workspace_paths_not_the_process_cwd() {
+    // Antigravity runs the command from the manifest's directory: the
+    // workspace's `.agents/`, or `~/.gemini/config/` for the global hook.
+    // Neither is the project, and the payload carries no `cwd`.
+    let t = Tmp::new();
+    let project = t.path();
+    t.write("package.json", "{}");
+    let file = t.write("src/a.css", SIDE_TAB_CSS);
+    t.write(".agents/hooks.json", "{}");
+    t.write("elsewhere/.gemini/config/hooks.json", "{}");
+    for proc_dir in [jsp::join(&[&project, ".agents"]), jsp::join(&[&project, "elsewhere", ".gemini", "config"])] {
+        let r = rt_with(&proc_dir, env(&[("HOME", &jsp::join(&[&project, "elsewhere"]))]));
+        let mut post = agy_post(&project, &file, json!(format!("c-{proc_dir}")));
+        post["conversationId"] = json!(format!("agy-{proc_dir}"));
+        let one = hook::run_hook(&r, &post.to_string());
+        assert_eq!(audit_str(&one.audit, "cwd"), Some(project.as_str()), "{proc_dir}");
+        let stop = json!({
+            "conversationId": format!("agy-{proc_dir}"),
+            "workspacePaths": [project],
+            "terminationReason": "NO_TOOL_CALL",
+        });
+        let res = hook::run_stop_hook(&r, &stop.to_string());
+        assert!(res.stdout.contains("[side-tab]"), "{proc_dir}: {:?}", res.audit);
+        assert!(!std::path::Path::new(&jsp::join(&[&proc_dir, ".impeccable"])).exists(), "{proc_dir}");
+    }
+}
+
+#[test]
+fn antigravity_same_tool_call_scans_once() {
+    // Z_v: the claim key reads Antigravity's nested `toolCall.id` (and the
+    // `stepIdx` when no id is sent), scoped by `conversationId`.
+    for call in [json!("agy-call-1"), Value::Null] {
+        let t = Tmp::new();
+        let cwd = t.path();
+        let file = t.write("src/card.css", SIDE_TAB_CSS);
+        let e = claim_env(&t, &[]);
+        let stdin = agy_post(&cwd, &file, call.clone()).to_string();
+        let first = hook::run_hook(&rt_with(&cwd, e.clone()), &stdin);
+        assert!(scanned(&first), "{call}: {:?}", first.audit);
+        let second = hook::run_hook(&rt_with(&cwd, e.clone()), &stdin);
+        assert_eq!(second.audit.get("skipped"), Some(&json!("duplicate-event")), "{call}: {:?}", second.audit);
+        // A different step of the same conversation is a different event.
+        let mut other = agy_post(&cwd, &file, if call.is_null() { Value::Null } else { json!("agy-call-2") });
+        other["stepIdx"] = json!(4);
+        let third = hook::run_hook(&rt_with(&cwd, e), &other.to_string());
+        assert!(scanned(&third), "{call}: {:?}", third.audit);
+    }
+}
+
+#[test]
+fn antigravity_silent_skip_still_answers_json() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_DISABLED", "1")]));
+    let stdin = agy_post(&cwd, &jsp::join(&[&cwd, "src/a.css"]), json!("c1")).to_string();
+    let (mut io, cap) = Io::captured("", std::path::PathBuf::from(&cwd), HashMap::new());
+    hook::run(&r, &stdin, &mut io);
+    assert_eq!(String::from_utf8(cap.stdout.borrow().clone()).unwrap(), "{}");
+    // A Stop with nothing to report answers the same way.
+    let stop = json!({ "conversationId": "agy-fresh", "workspacePaths": [cwd], "terminationReason": "NO_TOOL_CALL" }).to_string();
+    let (mut io, cap) = Io::captured("", std::path::PathBuf::from(&cwd), HashMap::new());
+    hook::run(&rt(&cwd), &stop, &mut io);
+    assert_eq!(String::from_utf8(cap.stdout.borrow().clone()).unwrap(), "{}");
+}
+
+#[test]
+fn stop_reports_a_given_finding_at_most_once_per_session() {
+    // REN-2921: once (file, rule, snippet) has been reported in a session,
+    // later Stops (even after a clean edit and reintroduction) stay silent.
     let t = Tmp::new();
     let cwd = t.path();
     let r = rt(&cwd);
@@ -2867,14 +3065,12 @@ fn stop_cache_syncs_after_clean_scan_so_reintroductions_fire() {
     hook::run_hook(&r, &edit_event(&cwd, &css, "s1"));
     let first = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
     assert!(first.stdout.contains("[side-tab]"), "{}", first.stdout);
-    // Fix it: the next Stop is clean and syncs the remembered set to empty.
     t.write("src/a.css", ".card { color: #333; }\n");
     let clean = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
     assert_eq!(audit_str(&clean.audit, "skipped"), Some("stop-clean"));
-    // Reintroduce: the deep pass reports it again instead of staying silent.
     t.write("src/a.css", SIDE_TAB_CSS);
     let again = hook::run_stop_hook(&r, &stop_event(&cwd, "s1"));
-    assert!(again.stdout.contains("[side-tab]"), "{}", again.stdout);
+    assert_eq!(again.stdout, "", "same finding never repeats in one session: {}", again.stdout);
 }
 
 #[test]
@@ -3162,8 +3358,8 @@ fn concurrent_duplicate_invocations_of_one_event_scan_once() {
     ] {
         let t = Tmp::new();
         let cwd = t.path();
-        let file = t.write("src/card.css", SIDE_TAB_CSS);
-        let stdin = payload(&cwd, &file, SIDE_TAB_CSS);
+        let file = t.write("src/card.css", GRADIENT_CSS);
+        let stdin = payload(&cwd, &file, GRADIENT_CSS);
         let e = claim_env(&t, &[]);
         let results: Vec<hook::RunResult> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..4)
@@ -3422,10 +3618,11 @@ fn stop_from_an_umbrella_cwd_finds_the_project_below_it() {
     assert!(stop.audit.get("roots").is_none(), "{:?}", stop.audit);
     // Nothing lands in the umbrella folder itself (#346).
     assert!(!t.exists("work/.impeccable"));
-    // The second Stop has nothing new to say.
+    // The second Stop has nothing new to say. Nothing changed since the first,
+    // so it is the same pass and the claim skips it (D5).
     let again = hook::run_stop_hook(&rt_with(&work, e.clone()), &stop_event(&work, "p1"));
     assert_eq!(again.stdout, "", "{:?}", again.audit);
-    assert_eq!(audit_str(&again.audit, "skipped"), Some("stop-clean"));
+    assert_eq!(audit_str(&again.audit, "skipped"), Some("duplicate-event"));
     // Another session's Stop does not see this session's roots.
     let other = hook::run_stop_hook(&rt_with(&work, e), &stop_event(&work, "p2"));
     assert_eq!(audit_str(&other.audit, "skipped"), Some("no-touched-files"));
@@ -3763,6 +3960,47 @@ fn status_requires_complete_current_entries_for_each_harness() {
     assert!(out.contains("wiring .claude: not wired"), "{out}");
 }
 
+/// #1307: a manifest from an earlier `hooks on` (PostToolUse and Stop, bare
+/// launcher) reads as not wired, and `hooks on` upgrades it in place to the
+/// installer's three guarded entries, keeping a foreign hook.
+#[test]
+fn hooks_on_upgrades_a_two_entry_claude_manifest() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
+    let bare = "\"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" hook";
+    t.write(".claude/settings.local.json", &json!({
+        "hooks": {
+            "PostToolUse": [
+                { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": bare, "timeout": 5 }] },
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "echo foreign" }] }
+            ],
+            "Stop": [{ "hooks": [{ "type": "command", "command": bare, "timeout": 30 }] }]
+        }
+    }).to_string());
+    let (out, _, _) = admin_run(&r, &["status"]);
+    assert!(out.contains("wiring .claude: not wired"), "{out}");
+    admin_run(&r, &["on"]);
+    let manifest: Value = serde_json::from_str(&t.read(".claude/settings.local.json")).unwrap();
+    let guarded = "[ ! -f \"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" ] || \"${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable\" hook";
+    let ours = |event: &str| manifest["hooks"][event].as_array().unwrap().iter()
+        .filter(|e| e["hooks"][0]["command"].as_str().is_some_and(|c| c.contains("skills/impeccable"))).count();
+    for event in ["SessionStart", "PostToolUse", "Stop"] {
+        assert_eq!(ours(event), 1, "{event}: {manifest}");
+    }
+    assert!(manifest.to_string().contains("echo foreign"), "{manifest}");
+    let commands: Vec<&str> = ["SessionStart", "PostToolUse", "Stop"].iter().flat_map(|event|
+        manifest["hooks"][*event].as_array().unwrap().iter().filter_map(|e| e["hooks"][0]["command"].as_str())
+            .filter(|c| c.contains("skills/impeccable"))).collect();
+    assert!(commands.iter().all(|c| *c == guarded), "{commands:?}");
+    let (out, _, _) = admin_run(&r, &["status"]);
+    assert!(out.contains("wiring .claude: wired"), "{out}");
+    let before = t.read(".claude/settings.local.json");
+    admin_run(&r, &["on"]);
+    assert_eq!(t.read(".claude/settings.local.json"), before);
+}
+
 #[test]
 fn context_does_not_replace_malformed_settings_or_reenable_disabled_hooks() {
     let t = Tmp::new();
@@ -3831,7 +4069,7 @@ fn hooks_on_honors_claude_config_dir_for_user_only_installs() {
         assert!(out.contains("Installed or repaired hook manifests for: .claude"), "{out}");
         let manifest: Value = serde_json::from_str(&std::fs::read_to_string(account.join("settings.json")).unwrap()).unwrap();
         let command = manifest["hooks"]["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(command.replace("\\\\", "\\").contains(account.to_str().unwrap()), "{command}");
+        assert!(command.contains(&account.to_str().unwrap().replace('\\', "/")), "{command}");
         assert_eq!(manifest["permissions"]["allow"], json!(["Bash(ls)"]));
         assert!(!home.join(".claude/settings.json").exists());
         let (status, _, _) = admin_run(&r, &["status"]);
@@ -3918,4 +4156,1016 @@ fn status_and_on_recognize_enabled_hermes_plugins() {
         assert!(out.contains("No design harness is wired"), "{out}");
         assert_eq!(t.read(&config), disabled);
     }
+}
+
+// Shell writes (D6): Codex reaches PostToolUse only through apply_patch, and
+// Claude only through Edit/Write, so a file written by a shell command never
+// enters the per-edit cache. Stop finds UI files modified since the session
+// started and scans them with the cached ones.
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+/// A UUIDv7 whose timestamp is `ms`, as Codex mints its thread ids.
+fn uuid_v7(ms: u64) -> String {
+    let hex = format!("{ms:012x}");
+    format!("{}-{}-7abc-8def-0123456789ab", &hex[..8], &hex[8..12])
+}
+
+fn codex_stop(cwd: &str, session: &str) -> String {
+    json!({ "session_id": session, "cwd": cwd, "hook_event_name": "Stop", "turn_id": "t-1", "stop_hook_active": false }).to_string()
+}
+
+fn set_mtime(path: &str, ms: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)).unwrap();
+}
+
+#[test]
+fn ren_2921_stop_ignores_other_sessions_files_in_shared_checkout() {
+    // REN-2921 (1): Stop reports only files THIS session edited, never files
+    // modified by other sessions or shell writes in a shared checkout, and
+    // never emits [attribution unknown].
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let transcript = t.write(".test-home/transcript.jsonl", "{}\n");
+    // Another session writes UI, pipeline, and test files in the same checkout.
+    t.write("src/other-session.css", SIDE_TAB_CSS);
+    t.write("src/pipeline/token-pairing.ts", "export const accent = '#ff00aa';\n");
+    t.write("tests/hillclimb.test.ts", "export const swatch = '#ff00aa';\n");
+    // This session edits nothing: Stop must stay completely silent.
+    let stop_none = json!({
+        "session_id": "captain-1", "cwd": cwd, "hook_event_name": "Stop",
+        "transcript_path": transcript, "stop_hook_active": false
+    }).to_string();
+    let res = hook::run_stop_hook(&r, &stop_none);
+    assert_eq!(res.stdout, "", "untouched files must never fire at Stop: {}", res.stdout);
+    assert_eq!(audit_str(&res.audit, "skipped"), Some("no-touched-files"));
+
+    // Codex UUIDv7 session also ignores untouched files modified after start.
+    let codex_res = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(now_ms() - 60_000)));
+    assert_eq!(codex_res.stdout, "", "{}", codex_res.stdout);
+
+    // When this session edits its own UI file, only THAT file reports, without
+    // [attribution unknown].
+    let mine = t.write("src/mine.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &mine, "captain-1"));
+    let res2 = hook::run_stop_hook(&r, &stop_none);
+    assert!(res2.stdout.contains("src/mine.css"), "{}", res2.stdout);
+    assert!(!res2.stdout.contains("other-session.css"), "{}", res2.stdout);
+    assert!(!res2.stdout.contains("token-pairing.ts"), "{}", res2.stdout);
+    assert!(!res2.stdout.contains("hillclimb.test.ts"), "{}", res2.stdout);
+    assert!(!res2.stdout.contains("[attribution unknown]"), "{}", res2.stdout);
+    assert!(!res2.stdout.contains("may predate this session"), "{}", res2.stdout);
+}
+
+#[test]
+fn ren_2921_finding_reported_at_most_once_per_session_even_after_cache_eviction() {
+    // REN-2921 (2): A given (file, rule, snippet) fires at most once per
+    // session across PostToolUse, Stop, reintroductions, and even after 12
+    // other sessions evict this session from shared .impeccable/hook.cache.json.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let r = rt_with(&cwd, e.clone());
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    let css = t.write("src/card.css", &format!("{GRADIENT_CSS}{SIDE_TAB_CSS}"));
+
+    let first_edit = hook::run_hook(&r, &edit_event(&cwd, &css, "captain"));
+    assert!(first_edit.stdout.contains("[gradient-text]"), "{}", first_edit.stdout);
+    let second_edit = hook::run_hook(&r, &edit_event(&cwd, &css, "captain"));
+    assert_eq!(second_edit.stdout, "", "repeat edit stays silent: {}", second_edit.stdout);
+
+    let first_stop = hook::run_stop_hook(&r, &stop_event(&cwd, "captain"));
+    assert!(first_stop.stdout.contains("[side-tab]"), "{}", first_stop.stdout);
+    assert!(!first_stop.stdout.contains("[gradient-text]"), "{}", first_stop.stdout);
+
+    // 12 other sessions in the same shared checkout evict "captain" from
+    // .impeccable/hook.cache.json (CACHE_MAX_SESSIONS = 8).
+    let other_css = t.write("src/other.css", GRADIENT_CSS);
+    for i in 0..12 {
+        hook::run_hook(&r, &edit_event(&cwd, &other_css, &format!("worker-{i}")));
+    }
+    let cache: Value = serde_json::from_str(&t.read(".impeccable/hook.cache.json")).unwrap();
+    assert!(cache["sessions"].get("captain").is_none(), "evicted from shared cache");
+
+    // Re-editing and stopping in "captain" must STILL not repeat either finding.
+    let after_evict_edit = hook::run_hook(&r, &edit_event(&cwd, &css, "captain"));
+    assert_eq!(after_evict_edit.stdout, "", "survives eviction: {}", after_evict_edit.stdout);
+    let after_evict_stop = hook::run_stop_hook(&r, &stop_event(&cwd, "captain"));
+    assert_eq!(after_evict_stop.stdout, "", "Stop survives eviction: {}", after_evict_stop.stdout);
+}
+
+#[test]
+fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
+    // REN-2921 (3): Design-system rules skip tests, scripts, fixtures, native
+    // packages, non-UI packages, and server/pipeline .ts with no rendered markup;
+    // real UI files still trigger design-system rules.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write(
+        "DESIGN.md",
+        "---\ncolors:\n  primary: '#112233'\ntypography:\n  body:\n    fontFamily: Georgia\n---\n",
+    );
+    let config = read_config(&cwd);
+
+    // Non-UI files in a React project: all skipped for design-system rules.
+    let non_ui = [
+        ("src/pipeline/token-pairing.ts", "export const swatch = '#ff00aa';\n"),
+        ("tests/hillclimb.test.ts", "const html = `<div style=\"color: #ff00aa\">x</div>`;\n"),
+        ("src/components/Card.test.tsx", "export const T = () => <div style={{ color: '#ff00aa' }} />;\n"),
+        ("scripts/gen-tokens.ts", "export const html = `<span style=\"color: #ff00aa\">x</span>`;\n"),
+        ("tests/fixtures/bad.css", ".bad { color: #ff00aa; }\n"),
+        ("src/server/handler.ts", "export function handler(): Promise<Article> { return fetchArticle({ color: '#ff00aa' }); }\n"),
+        ("src/server/types.ts", "export type Row = Array<Table> | Map<string, Header>; export const bg = '#ff00aa';\n"),
+        ("src/server/generic.ts", "export const map: Record<string, Box> = { a: make<Card>('#ff00aa') };\n"),
+        ("vite.config.ts", "export default { theme: '#ff00aa' };\n"),
+    ];
+    for (rel, body) in non_ui {
+        let p = t.write(rel, body);
+        let scan = design_system_options_for_file_content(&r, &config, &cwd, &p, Some(body));
+        assert!(scan.design_system.is_none(), "expected design-system skip for {rel}");
+    }
+
+    // Real UI files in the same project: design-system rules run.
+    let ui = [
+        ("src/components/Card.tsx", "export const Card = () => <div style={{ color: '#ff00aa' }} />;\n"),
+        ("src/styles/card.css", ".card { color: #ff00aa; }\n"),
+        ("src/components/Card.styles.ts", "export const Card = styled.div`color: #ff00aa;`;\n"),
+        ("src/components/Badge.styles.ts", "export const badgeCss = css<Props>`color: #ff00aa;`;\n"),
+        ("src/components/Nested.styles.ts", "export const nestedCss = css<{ active: boolean; onClick: () => void }>`color: #ff00aa;`;\n"),
+        ("src/components/Global.styles.ts", "export const Global = createGlobalStyle<Theme>`body { color: #ff00aa; }`;\n"),
+        ("src/components/Inject.styles.ts", "export const reset = injectGlobal`body { color: #ff00aa; }`;\n"),
+        ("src/render/badge.ts", "export const badge = () => `<span style=\"color: #ff00aa\">New</span>`;\n"),
+        ("src/components/BoxCard.js", "export const Card = () => <Box style={{ color: '#ff00aa' }} />;\n"),
+        ("src/components/ModalHeader.js", "export const H = () => <Modal.Header>Hi</Modal.Header>;\n"),
+        ("src/components/Action.js", "export const A = () => <Button onClick={() => go()} style={{ color: '#ff00aa' }} />;\n"),
+        ("src/components/Spread.js", "export const S = (p) => <Card {...p}>Hi</Card>;\n"),
+        ("src/components/Frag.js", "export const F = () => <>Hi</>;\n"),
+    ];
+    for (rel, body) in ui {
+        let p = t.write(rel, body);
+        let scan = design_system_options_for_file_content(&r, &config, &cwd, &p, Some(body));
+        assert!(scan.design_system.is_some(), "expected design-system active for {rel}");
+    }
+
+    // End-to-end hook run on a styles-only .ts file with typed `css<Props>\`...\``
+    // and on a plain `.js` React component using only custom uppercase JSX tags.
+    t.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    let typed_css_file = t.write(
+        "src/components/Chip.styles.ts",
+        "import { css } from 'styled-components';\nexport const chipCss = css<{ active: boolean }>`\n  color: #ff00aa;\n`;\n",
+    );
+    let typed_out = hook::run_hook(&r, &edit_event(&cwd, &typed_css_file, "s-typed-css"));
+    assert!(
+        typed_out.stdout.contains("[design-system-color]"),
+        "typed css<Props> styles-only .ts should fire design-system-color: {}",
+        typed_out.stdout
+    );
+    let custom_jsx_file = t.write(
+        "src/components/CustomBox.js",
+        "export const CustomBox = () => <Box style={{ color: '#ff00aa' }} />;\n",
+    );
+    let custom_jsx_out = hook::run_hook(&r, &edit_event(&cwd, &custom_jsx_file, "s-custom-jsx"));
+    assert!(
+        custom_jsx_out.stdout.contains("[design-system-color]"),
+        "plain .js file with custom uppercase JSX component should fire design-system-color: {}",
+        custom_jsx_out.stdout
+    );
+
+    // Non-UI package (no UI framework dependency): plain .ts skipped even with HTML string.
+    let t_srv = Tmp::new();
+    let srv_cwd = t_srv.path();
+    let r_srv = rt(&srv_cwd);
+    t_srv.write("package.json", r#"{"dependencies":{"express":"4.19.0"}}"#);
+    t_srv.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let srv_body = "export const tpl = `<div style=\"color: #ff00aa\">hi</div>`;\n";
+    let srv_file = t_srv.write("src/mail.ts", srv_body);
+    assert!(
+        design_system_options_for_file_content(&r_srv, &read_config(&srv_cwd), &srv_cwd, &srv_file, Some(srv_body))
+            .design_system
+            .is_none(),
+        "non-UI package skips plain .ts design-system checks"
+    );
+
+    // Native package (React Native): .tsx skipped via existing native detection.
+    let t_nat = Tmp::new();
+    let nat_cwd = t_nat.path();
+    let r_nat = rt(&nat_cwd);
+    t_nat.write("package.json", r#"{"dependencies":{"react":"19.0.0","react-native":"0.76.0"}}"#);
+    t_nat.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let nat_body = "export const Screen = () => <View style={{ color: '#ff00aa' }} />;\n";
+    let nat_file = t_nat.write("src/Screen.tsx", nat_body);
+    assert!(
+        design_system_options_for_file_content(&r_nat, &read_config(&nat_cwd), &nat_cwd, &nat_file, Some(nat_body))
+            .design_system
+            .is_none(),
+        "native React Native package skips .tsx design-system checks"
+    );
+}
+
+#[test]
+fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
+    // REN-2921 (4) & (5): The sidecar-stale nag and the first-time trimmed
+    // triage block each fire at most once per session — even across multiple
+    // edits, Stops, and cache eviction by other sessions.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let r = rt_with(&cwd, e);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    t.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let sidecar = t.write(".impeccable/design.json", "{}");
+    set_mtime(&sidecar, 1_600_000_000_000);
+
+    let a = t.write("src/a.css", ".a { color: #ff00aa; }\n");
+    let first = hook::run_hook(&r, &edit_event(&cwd, &a, "captain"));
+    assert!(first.stdout.contains("DESIGN.md is newer"), "first emit shows stale note: {}", first.stdout);
+    assert!(first.stdout.contains("ask before `ignore-file`/`ignore-rule`"), "first emit shows trimmed full footer: {}", first.stdout);
+    assert!(directive_footer(&r, false).len() < 320, "trimmed full footer stays concise");
+
+    // Evict "captain" from shared hook.cache.json with 12 other sessions.
+    let z = t.write("src/z.css", ".z { color: #ff00aa; }\n");
+    for i in 0..12 {
+        hook::run_hook(&r, &edit_event(&cwd, &z, &format!("other-{i}")));
+    }
+
+    // Second distinct file in "captain": NO second sidecar nag, SHORT footer.
+    let b = t.write("src/b.css", ".b { color: #ee11bb; }\n");
+    let second = hook::run_hook(&r, &edit_event(&cwd, &b, "captain"));
+    assert!(second.stdout.contains("[design-system-color]"), "{}", second.stdout);
+    assert!(!second.stdout.contains("DESIGN.md is newer"), "sidecar nag must not repeat: {}", second.stdout);
+    assert!(second.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "short footer survives eviction: {}", second.stdout);
+
+    // Stop with a new deferred finding in "captain": still NO second sidecar nag, SHORT footer.
+    let c = t.write("src/c.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &c, "captain"));
+    let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "captain"));
+    assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
+    assert!(!stop.stdout.contains("DESIGN.md is newer"), "Stop must not repeat sidecar nag: {}", stop.stdout);
+    assert!(stop.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "{}", stop.stdout);
+
+    // Editing a SECOND project in the same session also does NOT repeat the
+    // stale sidecar nag or the full triage footer.
+    let t2 = Tmp::new();
+    let cwd2 = t2.path();
+    let r2 = rt_with(&cwd2, home_env(&t));
+    t2.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t2.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    t2.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let sidecar2 = t2.write(".impeccable/design.json", "{}");
+    set_mtime(&sidecar2, 1_600_000_000_000);
+    let d = t2.write("src/d.css", ".d { color: #ff00aa; }\n");
+    let cross = hook::run_hook(&r2, &edit_event(&cwd2, &d, "captain"));
+    assert!(cross.stdout.contains("[design-system-color]"), "{}", cross.stdout);
+    assert!(!cross.stdout.contains("DESIGN.md is newer"), "cross-project edit must not repeat sidecar nag: {}", cross.stdout);
+    assert!(cross.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "cross-project edit keeps short footer: {}", cross.stdout);
+}
+
+#[test]
+fn ren_2921_parallel_session_state_saves_do_not_lose_history() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let session = "parallel-sess";
+    let workers = 8usize;
+    std::thread::scope(|s| {
+        for i in 0..workers {
+            let cwd = cwd.clone();
+            let e = e.clone();
+            s.spawn(move || {
+                let r = rt_with(&cwd, e);
+                let mut delta = impeccable_hook::hook_sessions::SessionState::default();
+                delta.record_edited_file(&cwd, &format!("{cwd}/src/file-{i}.tsx"));
+                delta.record_reported(&cwd, &format!("{i:064x}"));
+                if i == 0 {
+                    delta.design_note_shown = true;
+                }
+                if i == 1 {
+                    delta.footer_shown = true;
+                }
+                impeccable_hook::hook_sessions::save_session_state(&r, session, &delta);
+            });
+        }
+    });
+    let loaded = impeccable_hook::hook_sessions::load_session_state(&rt_with(&cwd, e), session, &[&cwd]);
+    assert_eq!(loaded.edited_files_for(&cwd).len(), workers, "all parallel edited files preserved");
+    assert_eq!(loaded.reported_for(&cwd).len(), workers, "all parallel finding keys preserved");
+    assert!(loaded.design_note_shown, "design_note_shown preserved");
+    assert!(loaded.footer_shown, "footer_shown preserved");
+}
+
+#[test]
+fn ren_2921_parallel_edits_do_not_repeat_full_footer_or_sidecar_notice() {
+    // Concurrent PostToolUse edits in the same session atomically claim
+    // FooterShown and DesignNoteShown under the shared session-flags lock so
+    // only one parallel worker emits each once-per-session notice.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    t.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let sidecar = t.write(".impeccable/design.json", "{}");
+    set_mtime(&sidecar, 1_600_000_000_000);
+
+    let workers = 4usize;
+    let files: Vec<String> = (0..workers)
+        .map(|i| t.write(&format!("src/p{i}.css"), &format!(".p{i} {{ color: #ff00aa; }}\n")))
+        .collect();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+    let outputs: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = files
+            .iter()
+            .map(|f| {
+                let cwd = cwd.clone();
+                let e = e.clone();
+                let f = f.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                s.spawn(move || {
+                    let r = rt_with(&cwd, e);
+                    let ev = edit_event(&cwd, &f, "parallel-notice-sess");
+                    barrier.wait();
+                    hook::run_hook(&r, &ev).stdout
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    for (i, out) in outputs.iter().enumerate() {
+        assert!(out.contains("[design-system-color]"), "worker {i} should emit finding: {out}");
+    }
+    let stale_count = outputs.iter().filter(|o| o.contains("DESIGN.md is newer")).count();
+    let full_footer_count = outputs
+        .iter()
+        .filter(|o| o.contains("ask before `ignore-file`/`ignore-rule`"))
+        .count();
+    let short_footer_count = outputs
+        .iter()
+        .filter(|o| o.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."))
+        .count();
+    assert_eq!(stale_count, 1, "stale sidecar notice emitted once across parallel edits: {outputs:?}");
+    assert_eq!(full_footer_count, 1, "full triage footer emitted once across parallel edits: {outputs:?}");
+    assert_eq!(short_footer_count, workers - 1, "remaining parallel edits get short footer: {outputs:?}");
+}
+
+#[test]
+fn ren_2921_large_multi_root_session_state_stays_readable() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let r = rt_with(&cwd, e);
+    let root_a = jsp::join(&[&cwd, "app-a"]);
+    let root_b = jsp::join(&[&cwd, "app-b"]);
+    let mut delta = impeccable_hook::hook_sessions::SessionState::default();
+    for i in 0..impeccable_hook::hook_sessions::MAX_REPORTED_FINDINGS {
+        delta.record_reported(&root_a, &format!("{i:064x}"));
+        delta.record_reported(&root_b, &format!("{:064x}", i + 100_000));
+    }
+    // Also add 256 very long edited paths on root_a to force byte-budget trimming
+    // well above MAX_STATE_BYTES if unbounded.
+    for i in 0..impeccable_hook::hook_sessions::MAX_EDITED_FILES_PER_ROOT {
+        delta.record_edited_file(&root_a, &format!("{root_a}/{}/file-{i}.tsx", "nested-segment/".repeat(45)));
+    }
+    impeccable_hook::hook_sessions::save_session_state(&r, "large-sess", &delta);
+    let loaded = impeccable_hook::hook_sessions::load_session_state(&r, "large-sess", &[&root_a, &root_b]);
+    assert_eq!(
+        loaded.reported_for(&root_b).len(),
+        impeccable_hook::hook_sessions::MAX_REPORTED_FINDINGS,
+        "second root is stored independently and keeps all 2048 keys"
+    );
+    assert!(
+        !loaded.reported_for(&root_a).is_empty(),
+        "oversized single root trims gracefully and remains readable"
+    );
+    assert!(
+        loaded.reported_for(&root_a).last().map(String::as_str)
+            == Some(&format!("{:064x}", impeccable_hook::hook_sessions::MAX_REPORTED_FINDINGS - 1)),
+        "most recent findings are retained when trimming to byte budget"
+    );
+}
+
+#[test]
+fn ren_2921_hooks_reset_clears_only_that_projects_session_state() {
+    let t_a = Tmp::new();
+    let t_b = Tmp::new();
+    let cwd_a = t_a.path();
+    let cwd_b = t_b.path();
+    let e = home_env(&t_a);
+    let r_a = rt_with(&cwd_a, e.clone());
+    let r_b = rt_with(&cwd_b, e);
+    let session = "reset-sess";
+
+    t_a.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t_b.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    let grad_css = ".h { background: linear-gradient(90deg, #a855f7, #ec4899); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }\n";
+    let file_a = t_a.write("src/a.css", grad_css);
+    let def_a = t_a.write("src/def.css", SIDE_TAB_CSS);
+    let file_b = t_b.write("src/b.css", grad_css);
+
+    // Edit in both projects in the same session.
+    assert!(hook::run_hook(&r_a, &edit_event(&cwd_a, &file_a, session)).stdout.contains("[gradient-text]"));
+    hook::run_hook(&r_a, &edit_event(&cwd_a, &def_a, session));
+    assert!(hook::run_hook(&r_b, &edit_event(&cwd_b, &file_b, session)).stdout.contains("[gradient-text]"));
+
+    // Reset ONLY project A.
+    let (out, _, code) = admin_run(&r_a, &["reset"]);
+    assert_eq!(code, 0, "{out}");
+
+    // Project A: old edited files no longer enter Stop, and finding in file_a fires again.
+    let stop_a = hook::run_stop_hook(&r_a, &stop_event(&cwd_a, session));
+    assert_eq!(stop_a.stdout, "", "reset cleared project A edited files: {}", stop_a.stdout);
+    let reedit_a = hook::run_hook(&r_a, &edit_event(&cwd_a, &file_a, session));
+    assert!(
+        reedit_a.stdout.contains("[gradient-text]"),
+        "reset cleared project A reported findings: {}",
+        reedit_a.stdout
+    );
+
+    // Project B: untouched by project A's reset — finding stays suppressed.
+    let reedit_b = hook::run_hook(&r_b, &edit_event(&cwd_b, &file_b, session));
+    assert_eq!(
+        reedit_b.stdout, "",
+        "project B session state must remain intact after project A reset: {}",
+        reedit_b.stdout
+    );
+}
+
+#[test]
+fn ren_2921_capped_findings_are_not_marked_reported_until_shown() {
+    // PostToolUse with maxFindings: 1 and two distinct findings in one file:
+    // the hidden second finding must NOT be recorded as reported, so fixing the
+    // first finding reveals the second on the next edit.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let r = rt_with(&cwd, e);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write(".impeccable/config.json", r#"{"hook":{"perEditRules":"all","limits":{"maxFindings":1}}}"#);
+    let grad = ".h { background: linear-gradient(90deg, #a855f7, #ec4899); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }\n";
+    let both = format!("{grad}{SIDE_TAB_CSS}");
+    let f = t.write("src/hero.css", &both);
+
+    let first = hook::run_hook(&r, &edit_event(&cwd, &f, "cap-sess"));
+    assert!(first.stdout.contains("... and 1 more"), "second finding was hidden by maxFindings: {}", first.stdout);
+    let first_had_gradient = first.stdout.contains("[gradient-text]");
+    let first_had_tab = first.stdout.contains("[side-tab]");
+    assert!(first_had_gradient ^ first_had_tab, "exactly one finding shown: {}", first.stdout);
+
+    // Fix the shown finding, leaving only the previously hidden finding.
+    let remaining_content = if first_had_gradient { SIDE_TAB_CSS } else { grad };
+    t.write("src/hero.css", remaining_content);
+    let second = hook::run_hook(&r, &edit_event(&cwd, &f, "cap-sess"));
+    if first_had_gradient {
+        assert!(second.stdout.contains("[side-tab]"), "previously hidden finding now appears: {}", second.stdout);
+    } else {
+        assert!(second.stdout.contains("[gradient-text]"), "previously hidden finding now appears: {}", second.stdout);
+    }
+
+    // Stop pass with maxFindings: 1 across two deferred-finding files:
+    // Stop #1 shows file 1 only; fixing file 1 and stopping again reveals file 2.
+    t.write(".impeccable/config.json", r#"{"hook":{"limits":{"maxFindings":1}}}"#);
+    let d1 = t.write("src/d1.css", SIDE_TAB_CSS);
+    let d2 = t.write("src/d2.css", ".card2 { border-left: 4px solid #3b82f6; border-radius: 10px; padding: 16px; }\n");
+    hook::run_hook(&r, &edit_event(&cwd, &d1, "cap-stop"));
+    hook::run_hook(&r, &edit_event(&cwd, &d2, "cap-stop"));
+    let stop1 = hook::run_stop_hook(&r, &stop_event(&cwd, "cap-stop"));
+    assert!(stop1.stdout.contains("src/d1.css"), "stop1 shows d1: {}", stop1.stdout);
+    assert!(stop1.stdout.contains("1 more in src/d2.css"), "stop1 hides d2: {}", stop1.stdout);
+
+    // Fix d1 and run Stop again: d2's finding was never shown, so it must now emit.
+    t.write("src/d1.css", ".card { padding: 16px; }\n");
+    hook::run_hook(&r, &edit_event(&cwd, &d1, "cap-stop"));
+    let stop2 = hook::run_stop_hook(&r, &stop_event(&cwd, "cap-stop"));
+    assert!(stop2.stdout.contains("src/d2.css") && stop2.stdout.contains("[side-tab]"), "stop2 reveals previously hidden d2: {}", stop2.stdout);
+
+    // Tight maxChars (500) with maxFindings allowing all: findings dropped by
+    // budget clamp must NOT be marked reported either.
+    t.write(".impeccable/config.json", r#"{"hook":{"perEditRules":"all","limits":{"maxFindings":5,"maxChars":500}}}"#);
+    let font = ".b { font-family: 'Inter', sans-serif; }\n";
+    let three = format!("{grad}{SIDE_TAB_CSS}{font}");
+    let c = t.write("src/clamp.css", &three);
+    let c1 = hook::run_hook(&r, &edit_event(&cwd, &c, "cap-chars"));
+    assert!(c1.stdout.contains("... and more"), "budget clamp should drop at least one finding: {}", c1.stdout);
+    let mut hidden_snippet = String::new();
+    let mut hidden_rule = "";
+    for (rule, snippet) in [("[gradient-text]", grad), ("[side-tab]", SIDE_TAB_CSS), ("[overused-font]", font)] {
+        if !c1.stdout.contains(rule) {
+            hidden_rule = rule;
+            hidden_snippet = snippet.to_string();
+            break;
+        }
+    }
+    assert!(!hidden_rule.is_empty(), "at least one rule was clamped out: {}", c1.stdout);
+    // Keep ONLY the clamped-out finding in the file and re-edit: it must now emit.
+    t.write("src/clamp.css", &hidden_snippet);
+    let c2 = hook::run_hook(&r, &edit_event(&cwd, &c, "cap-chars"));
+    assert!(c2.stdout.contains(hidden_rule), "maxChars-hidden finding {hidden_rule} now appears: {}", c2.stdout);
+}
+
+// D5: a plugin hook next to a project hook fires the turn-end pass twice too.
+// The copies run at once, both read the cache before either writes it, and
+// both printed the same deep pass. Stop now claims like PostToolUse.
+
+#[test]
+fn concurrent_duplicate_stop_invocations_run_one_deep_pass() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let e = claim_env(&t, &[]);
+    let file = t.write("src/card.css", SIDE_TAB_CSS);
+    // The per-edit pass records the file; side-tab is deferred to Stop.
+    hook::run_hook(&rt_with(&cwd, e.clone()), &edit_event(&cwd, &file, "s-stop"));
+    let stdin = stop_event(&cwd, "s-stop");
+    let results: Vec<hook::RunResult> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let (cwd, e, stdin) = (cwd.clone(), e.clone(), stdin.clone());
+                s.spawn(move || hook::run_stop_hook(&rt_with(&cwd, e), &stdin))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let printed: Vec<&hook::RunResult> = results.iter().filter(|r| r.stdout.contains("[side-tab]")).collect();
+    assert_eq!(printed.len(), 1, "{:?}", results.iter().map(|r| &r.audit).collect::<Vec<_>>());
+    assert!(results.iter().any(|r| r.audit.get("skipped") == Some(&json!("duplicate-event"))), "the other copies skip as duplicates");
+}
+
+#[test]
+fn a_later_turn_with_a_new_edit_still_runs_its_deep_pass() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let e = claim_env(&t, &[]);
+    let r = rt_with(&cwd, e);
+    let first = t.write("src/a.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &first, "s-turns"));
+    assert!(hook::run_stop_hook(&r, &stop_event(&cwd, "s-turns")).stdout.contains("a.css"));
+    // Same session, identical Stop payload (Claude sends no turn id), new edit.
+    let second = t.write("src/b.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &second, "s-turns"));
+    let again = hook::run_stop_hook(&r, &stop_event(&cwd, "s-turns"));
+    assert!(again.stdout.contains("b.css"), "{} {:?}", again.stdout, again.audit);
+}
+
+#[test]
+fn concurrent_cache_saves_leave_one_whole_cache_and_no_staging_files() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let files: Vec<String> = (0..8).map(|i| t.write(&format!("src/c{i}.css"), SIDE_TAB_CSS)).collect();
+    std::thread::scope(|s| {
+        for (i, f) in files.iter().enumerate() {
+            let cwd = cwd.clone();
+            s.spawn(move || hook::run_hook(&rt(&cwd), &edit_event(&cwd, f, &format!("s{i}"))));
+        }
+    });
+    let text = t.read(".impeccable/hook.cache.json");
+    assert!(serde_json::from_str::<Value>(&text).is_ok(), "the cache parses: {text}");
+    let leftovers: Vec<String> = std::fs::read_dir(t.0.join(".impeccable")).unwrap()
+        .filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn a_turn_that_only_changed_design_md_runs_a_new_deep_pass() {
+    // The claim key carries the design system: changing DESIGN.md alone is a
+    // new pass, not a copy of the previous Stop.
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt_with(&cwd, claim_env(&t, &[]));
+    let css = t.write("src/a.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &css, "s-design"));
+    hook::run_stop_hook(&r, &stop_event(&cwd, "s-design"));
+    t.write("DESIGN.md", "# Design\n");
+    let again = hook::run_stop_hook(&r, &stop_event(&cwd, "s-design"));
+    assert_ne!(audit_str(&again.audit, "skipped"), Some("duplicate-event"), "{:?}", again.audit);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_save_keeps_the_file_mode_and_a_symlinked_cache() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt(&cwd);
+    let css = t.write("src/a.css", SIDE_TAB_CSS);
+    // A cache kept elsewhere, linked in, readable only by its owner.
+    let real = t.write("elsewhere/cache.json", "{}");
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::create_dir_all(t.0.join(".impeccable")).unwrap();
+    std::os::unix::fs::symlink(&real, t.0.join(".impeccable/hook.cache.json")).unwrap();
+    hook::run_hook(&r, &edit_event(&cwd, &css, "s-mode"));
+    assert!(std::fs::symlink_metadata(t.0.join(".impeccable/hook.cache.json")).unwrap().file_type().is_symlink(), "the link stays");
+    assert!(t.read("elsewhere/cache.json").contains("s-mode"), "the save went through the link");
+    assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_turn_that_only_changed_an_inherited_design_md_runs_a_new_deep_pass() {
+    // The app has no DESIGN.md of its own, so the deep pass reads the repo
+    // root's; editing that file alone must not read as a copy of the last Stop.
+    let t = Tmp::new();
+    // A monorepo: the app inherits the workspace root's DESIGN.md.
+    t.write("pnpm-workspace.yaml", "packages:\n  - app\n");
+    t.write("package.json", "{}");
+    t.write("DESIGN.md", "# Design\n");
+    t.write("app/package.json", "{}");
+    let app = jsp::join(&[&t.path(), "app"]);
+    let r = rt_with(&app, claim_env(&t, &[]));
+    let css = t.write("app/src/a.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&app, &css, "s-inherit"));
+    hook::run_stop_hook(&r, &stop_event(&app, "s-inherit"));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    t.write("DESIGN.md", "# Design\n\nColors changed.\n");
+    let again = hook::run_stop_hook(&r, &stop_event(&app, "s-inherit"));
+    assert_ne!(audit_str(&again.audit, "skipped"), Some("duplicate-event"), "{:?}", again.audit);
+}
+
+// #1237: plain .ts/.js is mostly not UI (a server, a CLI, a config), so the
+// hook scans it only in a project that uses Impeccable.
+const TS_SLOP: &str = "const s = `.t{background: linear-gradient(90deg,#f00,#00f); -webkit-background-clip: text; color: transparent;}`;\n";
+
+#[test]
+fn plain_scripts_skip_in_a_project_without_impeccable_context() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt(&cwd);
+    let ts = t.write("src/server.ts", TS_SLOP);
+    let out = hook::run_hook(&r, &edit_event(&cwd, &ts, "s1"));
+    assert_eq!(audit_str(&out.audit, "skipped"), Some("plain-script"), "{:?}", out.audit);
+    assert!(out.stdout.is_empty());
+    let js = t.write("bin/cli.js", TS_SLOP);
+    assert_eq!(audit_str(&hook::run_hook(&r, &edit_event(&cwd, &js, "s1")).audit, "skipped"), Some("plain-script"));
+    // Component and style files are UI wherever they are.
+    let tsx = t.write("src/Card.tsx", TS_SLOP);
+    assert!(hook::run_hook(&r, &edit_event(&cwd, &tsx, "s1")).stdout.contains("[gradient-text]"));
+}
+
+#[test]
+fn plain_scripts_scan_once_the_project_uses_impeccable() {
+    for marker in ["PRODUCT.md", "DESIGN.md", "docs/PRODUCT.md", ".agents/context/DESIGN.md", ".impeccable/config.json"] {
+        let t = Tmp::new();
+        let cwd = t.path();
+        t.write("package.json", "{}");
+        t.write(marker, if marker.ends_with(".json") { "{}" } else { "# Product\n" });
+        let r = rt(&cwd);
+        let ts = t.write("src/theme.ts", TS_SLOP);
+        let out = hook::run_hook(&r, &edit_event(&cwd, &ts, "s1"));
+        assert!(out.stdout.contains("[gradient-text]"), "{marker}: {:?}", out.audit);
+    }
+}
+
+#[test]
+fn plain_scripts_scan_in_a_monorepo_app_that_inherits_design_context() {
+    // Review: the app has its own package.json and no local context; it
+    // inherits the workspace root's DESIGN.md, so its scripts are in scope.
+    let t = Tmp::new();
+    t.write("pnpm-workspace.yaml", "packages:\n  - app\n");
+    t.write("package.json", "{}");
+    t.write("DESIGN.md", "# Design\n");
+    t.write("app/package.json", "{}");
+    let app = jsp::join(&[&t.path(), "app"]);
+    let r = rt(&app);
+    let ts = t.write("app/src/theme.ts", TS_SLOP);
+    let out = hook::run_hook(&r, &edit_event(&app, &ts, "s-mono"));
+    assert_ne!(audit_str(&out.audit, "skipped"), Some("plain-script"), "{:?}", out.audit);
+    assert!(out.stdout.contains("[gradient-text]"), "{:?}", out.audit);
+}
+
+#[test]
+fn a_configured_extension_is_not_a_plain_script() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    t.write(".impeccable/config.json", r#"{"detector":{"extensions":[{"ext":".js","engine":"text"}]}}"#);
+    let r = rt(&cwd);
+    let js = t.write("src/a.js", TS_SLOP);
+    assert!(hook::run_hook(&r, &edit_event(&cwd, &js, "s1")).stdout.contains("[gradient-text]"));
+}
+
+#[test]
+fn the_before_edit_gate_lets_a_plain_script_through_outside_impeccable_projects() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt(&cwd);
+    let write = cursor(&cwd, "Write", json!({"file_path": "src/server.ts", "content": TS_SLOP}));
+    assert_eq!(hbe(&r, &write).0, "{\"permission\":\"allow\"}");
+    t.write("DESIGN.md", "# Design\n");
+    assert!(hbe(&r, &write).0.starts_with("{\"permission\":\"deny\""), "with Impeccable context the gate scans it");
+}
+
+// ── REN-3039: Design hook second climb ────────────────────────────────────
+
+#[test]
+fn ren_3039_post_tool_use_suppresses_pre_existing_slop_and_reports_new_slop() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let r = rt(&cwd);
+
+    let old_color = ".pre { color: #ff00aa; }\n";
+    let base = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 8px; }}\n");
+    // Edit 1: clean change on line 3 in a file with pre-existing immediate (design-system-color) + deferred (side-tab) slop.
+    let after1 = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 12px; }}\n");
+    let file = t.write("src/hero.css", &after1);
+    let e1 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &file,
+            "s-climb",
+            &base,
+            ".note { padding: 8px; }",
+            ".note { padding: 12px; }",
+        ),
+    );
+    assert!(e1.stdout.is_empty(), "untouched pre-existing slop must stay silent on PostToolUse: {}", e1.stdout);
+    let stop1 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-climb"));
+    assert!(stop1.stdout.is_empty(), "untouched pre-existing slop must stay silent at Stop: {}", stop1.stdout);
+
+    // Edit 2: introduce new immediate gradient-text on line 3 -> PostToolUse reports ONLY the new L3 gradient-text.
+    let new_grad = ".cta { background: linear-gradient(90deg, #06b6d4, #3b82f6); -webkit-background-clip: text; color: transparent; }\n";
+    let after2 = format!("{old_color}{SIDE_TAB_CSS}{new_grad}");
+    t.write("src/hero.css", &after2);
+    let e2 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &file,
+            "s-climb",
+            &after1,
+            ".note { padding: 12px; }\n",
+            new_grad,
+        ),
+    );
+    assert!(e2.stdout.contains("L3 [gradient-text]"), "new immediate slop on L3 must be flagged: {}", e2.stdout);
+    assert!(!e2.stdout.contains("[design-system-color]"), "pre-existing L1 design-system-color must stay suppressed: {}", e2.stdout);
+    assert!(!e2.stdout.contains("[side-tab]"), "pre-existing side-tab must stay suppressed: {}", e2.stdout);
+
+    // Edit 3: fix L3 gradient-text and introduce a new deferred overused-font on line 4 -> Stop reports ONLY L4 overused-font.
+    let new_font = ".copy { font-family: 'Inter', sans-serif; }\n";
+    let after3 = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 12px; }}\n{new_font}");
+    t.write("src/hero.css", &after3);
+    let e3 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &file,
+            "s-climb",
+            &after2,
+            new_grad,
+            &format!(".note {{ padding: 12px; }}\n{new_font}"),
+        ),
+    );
+    assert!(e3.stdout.is_empty(), "deferred new slop stays silent on PostToolUse: {}", e3.stdout);
+    let stop3 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-climb"));
+    assert!(stop3.stdout.contains("L4 [overused-font]"), "new deferred slop on L4 must fire at Stop: {}", stop3.stdout);
+    assert!(!stop3.stdout.contains("[design-system-color]"), "pre-existing design-system-color must stay suppressed at Stop: {}", stop3.stdout);
+    assert!(!stop3.stdout.contains("[side-tab]"), "pre-existing side-tab must stay suppressed at Stop: {}", stop3.stdout);
+}
+
+#[test]
+fn ren_3039_html_headline_edit_suppresses_old_slop_and_flags_new_and_whole_file_slop() {
+    struct StubHtml;
+    impl impeccable_detect::engines::HtmlEngine for StubHtml {
+        fn detect_html(
+            &self,
+            path: &str,
+            options: &impeccable_detect::engines::ScanOptions,
+            stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let content = std::fs::read_to_string(path).unwrap_or_default();
+            self.detect_html_source(&content, path, options, stderr)
+        }
+        fn detect_html_source(
+            &self,
+            html: &str,
+            path: &str,
+            _options: &impeccable_detect::engines::ScanOptions,
+            _stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let mut out = Vec::new();
+            if html.contains("-webkit-background-clip: text") {
+                out.push(finding("gradient-text", path, "background-clip: text + gradient", 11.0));
+                out.push(finding("gradient-text", path, "background-clip: text + gradient", 0.0));
+            }
+            if html.contains("font-family: Inter") {
+                out.push(finding("overused-font", path, "Primary font: inter", 0.0));
+            }
+            if html.contains("color: #444") {
+                out.push(finding("low-contrast", path, "1.3:1 (need 4.5:1) — text #444444 on #333333", 11.0));
+            }
+            if html.contains("font-family: Fraunces") {
+                out.push(finding("overused-font", path, "Primary font: fraunces", 0.0));
+            }
+            Ok(out)
+        }
+    }
+    static STUB_HTML: StubHtml = StubHtml;
+
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = Runtime::new(
+        cwd.clone(),
+        HashMap::new(),
+        "/impeccable".to_string(),
+        "/opt/bin/impeccable",
+        &STUB_HTML,
+    );
+    let before = "<!doctype html>\n<style>\nbody { font-family: Inter; }\nh1 { -webkit-background-clip: text; }\n</style>\n<body>\n<h1>Old headline</h1>\n</body>\n";
+    let after_copy = before.replace("Old headline", "Ship faster with less noise");
+    let file = t.write("src/hero.html", &after_copy);
+
+    // 1. Copy-only headline edit on line 11 (same line as pre-existing gradient-text): silent at PostToolUse + Stop.
+    let e1 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &file, "s-html", before, "<h1>Old headline</h1>", "<h1>Ship faster with less noise</h1>"),
+    );
+    assert!(e1.stdout.is_empty(), "HTML headline edit must be silent on PostToolUse: {}", e1.stdout);
+    let stop1 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-html"));
+    assert!(stop1.stdout.is_empty(), "HTML headline edit must be silent at Stop: {}", stop1.stdout);
+
+    // 2. Edit introducing new immediate slop on line 11: flagged on PostToolUse.
+    let after_slop = after_copy.replace("<h1>Ship faster with less noise</h1>", "<h1 style=\"color: #444\">Ship faster with less noise</h1>");
+    t.write("src/hero.html", &after_slop);
+    let e2 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &file, "s-html", &after_copy, "<h1>Ship faster with less noise</h1>", "<h1 style=\"color: #444\">Ship faster with less noise</h1>"),
+    );
+    assert!(e2.stdout.contains("[low-contrast]"), "newly introduced HTML slop must be flagged: {}", e2.stdout);
+    assert!(!e2.stdout.contains("[gradient-text]"), "pre-existing HTML gradient-text must stay suppressed: {}", e2.stdout);
+
+    // 3. Edit triggering a newly-true whole-file (L0) rule: flagged at Stop.
+    let after_whole = after_copy.replace("font-family: Inter;", "font-family: Fraunces;");
+    t.write("src/hero.html", &after_whole);
+    let e3 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &file, "s-html", &after_slop, &after_slop, &after_whole),
+    );
+    assert!(e3.stdout.is_empty(), "deferred whole-file rule waits for Stop: {}", e3.stdout);
+    let stop3 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-html"));
+    assert!(stop3.stdout.contains("[overused-font]"), "newly-true whole-file rule must fire at Stop: {}", stop3.stdout);
+}
+
+#[test]
+fn ren_3039_tsx_edit_skips_untouched_co_located_css_and_scans_newly_imported_css() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt(&cwd);
+
+    t.write("src/Card.module.css", GRADIENT_CSS);
+    t.write("src/NewSlop.css", ".cta { background: linear-gradient(90deg, #06b6d4, #3b82f6); -webkit-background-clip: text; color: transparent; }\n");
+    let before = "import './Card.module.css';\nexport const Card = () => <h1>Old</h1>;\n";
+    let after_copy = "import './Card.module.css';\nexport const Card = () => <h1>New</h1>;\n";
+    let tsx = t.write("src/Card.tsx", after_copy);
+
+    let e1 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &tsx, "s-tsx", before, "<h1>Old</h1>", "<h1>New</h1>"),
+    );
+    assert!(e1.stdout.is_empty(), "untouched companion stylesheet must not spam TSX copy edit: {}", e1.stdout);
+
+    // Adding a brand-new style import IS touched by the edit, so it scans.
+    let after_import = "import './Card.module.css';\nimport './NewSlop.css';\nexport const Card = () => <h1>New</h1>;\n";
+    t.write("src/Card.tsx", after_import);
+    let e2 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &tsx,
+            "s-tsx",
+            after_copy,
+            "import './Card.module.css';\n",
+            "import './Card.module.css';\nimport './NewSlop.css';\n",
+        ),
+    );
+    assert!(e2.stdout.contains("src/NewSlop.css") && e2.stdout.contains("[gradient-text]"), "newly imported stylesheet must be scanned: {}", e2.stdout);
+    assert!(!e2.stdout.contains("Card.module.css"), "still-untouched Card.module.css stays quiet: {}", e2.stdout);
+}
+
+#[test]
+fn ren_3039_apply_patch_suppresses_old_slop_and_flags_new_slop() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", "codex")]));
+
+    let after_clean = format!("{SIDE_TAB_CSS}.box {{ padding: 12px; }}\n");
+    t.write("src/panel.css", &after_clean);
+    let patch_clean = "*** Begin Patch\n*** Update File: src/panel.css\n@@\n-.box { padding: 8px; }\n+.box { padding: 12px; }\n*** End Patch\n";
+    let ev1 = json!({
+        "session_id": "cx-climb", "turn_id": "t1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch_clean },
+    }).to_string();
+    let r1 = hook::run_hook(&r, &ev1);
+    assert!(r1.stdout.is_empty(), "Codex apply_patch clean edit must stay silent: {}", r1.stdout);
+    let stop1 = hook::run_stop_hook(&r, &codex_stop(&cwd, "cx-climb"));
+    assert!(stop1.stdout.is_empty(), "Codex Stop after clean edit must stay silent: {}", stop1.stdout);
+
+    // Now apply_patch introduces new gradient-text slop -> flagged.
+    let grad_line = ".box { background: linear-gradient(90deg, #06b6d4, #3b82f6); -webkit-background-clip: text; color: transparent; }";
+    let after_slop = format!("{SIDE_TAB_CSS}{grad_line}\n");
+    t.write("src/panel.css", &after_slop);
+    let patch_slop = format!("*** Begin Patch\n*** Update File: src/panel.css\n@@\n-.box {{ padding: 12px; }}\n+{grad_line}\n*** End Patch\n");
+    let ev2 = json!({
+        "session_id": "cx-climb", "turn_id": "t2", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch_slop },
+    }).to_string();
+    let r2 = hook::run_hook(&r, &ev2);
+    assert!(r2.stdout.contains("[gradient-text]"), "Codex apply_patch introducing slop must flag it: {}", r2.stdout);
+    assert!(!r2.stdout.contains("[side-tab]"), "pre-existing side-tab stays suppressed: {}", r2.stdout);
+}
+
+#[test]
+fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_finding() {
+    struct LinkedCssHtml;
+    impl impeccable_detect::engines::HtmlEngine for LinkedCssHtml {
+        fn detect_html(
+            &self,
+            path: &str,
+            options: &impeccable_detect::engines::ScanOptions,
+            stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let content = std::fs::read_to_string(path).unwrap_or_default();
+            self.detect_html_source(&content, path, options, stderr)
+        }
+        fn detect_html_source(
+            &self,
+            _html: &str,
+            path: &str,
+            _options: &impeccable_detect::engines::ScanOptions,
+            _stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            // Simulates reading the linked stylesheet from disk (post-edit).
+            let css_path = std::path::Path::new(path).parent().unwrap().join("styles.css");
+            let css = std::fs::read_to_string(css_path).unwrap_or_default();
+            if css.contains("color: #444") {
+                Ok(vec![finding(
+                    "low-contrast",
+                    path,
+                    "1.3:1 (need 4.5:1) — text #444444 on #333333",
+                    5.0,
+                )])
+            } else {
+                Ok(vec![])
+            }
+        }
+    }
+    static LINKED_HTML: LinkedCssHtml = LinkedCssHtml;
+
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    t.write("src/styles.css", "p { color: #444; background: #333; }\n");
+    t.write("src/page.html", "<!doctype html>\n<link rel=\"stylesheet\" href=\"styles.css\">\n<body>\n<h1>New</h1>\n<p>Hi</p>\n</body>\n");
+    let r = Runtime::new(
+        cwd.clone(),
+        env(&[("IMPECCABLE_HOOK_HARNESS", "codex")]),
+        "/impeccable".to_string(),
+        "/opt/bin/impeccable",
+        &LINKED_HTML,
+    );
+    let patch = concat!(
+        "*** Begin Patch\n",
+        "*** Update File: src/page.html\n",
+        "@@\n",
+        "-<h1>Old</h1>\n",
+        "+<h1>New</h1>\n",
+        " <p>Hi</p>\n",
+        "*** Update File: src/styles.css\n",
+        "@@\n",
+        "-p { color: #fff; background: #333; }\n",
+        "+p { color: #444; background: #333; }\n",
+        "*** End Patch\n",
+    );
+    let ev = json!({
+        "session_id": "cx-linked", "turn_id": "t1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch },
+    }).to_string();
+    let res = hook::run_hook(&r, &ev);
+    assert!(
+        res.stdout.contains("[low-contrast]"),
+        "HTML+CSS multi-file patch must fail open so cross-file low-contrast is never hidden: {}",
+        res.stdout
+    );
 }

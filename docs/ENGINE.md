@@ -38,6 +38,10 @@ crates/
                every check takes in and hands back
   core         the rule logic: every `check_*` / `scan_*` and its heuristics,
                the browser rule adapters, the visual-contrast decisions
+  foundations-scan
+               the Foundations file checks over a `Source` (no fs, process
+               or clock): the CLI's disk source, and `scan_listing` over a
+               repository's tree listing for wasm hosts
   wasm         wasm-bindgen exports over `core` (the in-page bundle and the
                extension's offscreen core)
   bundle       the page JS plus the bundler: in-page bundle, extension
@@ -207,6 +211,42 @@ registered rows after it (`registry::extend`, `registry::all_antipatterns`).
 never shadow a built-in rule. Registration is append-only and has no undo:
 a pack is a property of the process, not of a run.
 
+### Building a CLI with a pack
+
+The `impeccable` package also exports a library router: `run(args, io, pack)`.
+The open binary calls it with `InstalledPack::NONE`. A downstream workspace
+can depend on the `impeccable` and `impeccable-common` packages from this
+repository at the same Git tag and build its own binary named `impeccable`:
+
+```rust
+use impeccable::{run, InstalledPack};
+use impeccable_common::Io;
+use std::io::Write;
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mut io = Io::stdio();
+    let pack = InstalledPack {
+        rule_pack: Some(&my_rules::PACK),
+        static_rule_pack: Some(&my_rules::PACK),
+    };
+    let code = run(&args, &mut io, pack);
+    let _ = io.stdout.flush();
+    let _ = io.stderr.flush();
+    std::process::exit(code);
+}
+```
+
+`InstalledPack` aliases foundation's `RulePackSet<dyn StaticRulePack>`.
+The generic static hook keeps foundation independent of HTML's document
+model. Either hook may be absent; static-only rules declare their registry
+rows through `RulePack::registry` as well. The router registers those rows
+before dispatch and supplies the hooks to file, static HTML, URL (including
+shared sessions and CDP), and edit/Stop hook scans. Use namespaced rule ids;
+registration remains process-wide, idempotent for the same rows, and panics
+on collisions. No feature flags, source edits, or runtime loading are needed.
+The live overlay's embedded wasm remains a separate build (see above).
+
 ### The wasm `detect` feature
 
 `crates/wasm` builds with `--features detect` for hosts that cannot exec the
@@ -267,5 +307,8 @@ binary, so `bun run release:ext` is exempt from that gate. It does need
 `bun run build:extension` (and therefore a Rust toolchain and `wasm-pack`)
 before the zip is attached.
 
-CI runs the workspace build and tests (`rust`, `rust-windows`) and replays the
-oracle against a release build from the checkout under test.
+CI builds and tests the whole workspace on Linux and Windows (`rust`, `rust-windows`)
+and replays the oracle against a release build from the checkout under test.
+On macOS, `rust-macos` only type-checks every workspace target and runs the
+macOS-only `designer` and `loop_connect` tests; a green macOS job does not mean
+the full suite passed there.

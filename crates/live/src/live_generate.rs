@@ -31,7 +31,7 @@ Flags:
                      .impeccable/config.local.json or config.json, then BROWSER, then
                      the platform opener) and wait for it (60 s unless
                      --wait-for-browser says otherwise). On a harness with its own
-                     browser (Cursor, Claude Code) the flag is ignored unless
+                     browser (Grok Build, Claude Code) the flag is ignored unless
                      IMPECCABLE_BROWSER or the config's `browser` names one: the
                      page comes from the harness browser, never a second window
   --target <path>    optional; the file that renders the element (the boot's --target)
@@ -50,7 +50,7 @@ Flags:
                      the target.
 
 With no page connected and neither --open nor --wait-for-browser, the verdict
-is browser_needed with devUrl and the harness's way to open it (Cursor
+is browser_needed with devUrl and the harness's way to open it (Grok Build
 browser_navigate, Claude Code's Browser pane, Codex: --open or the user), so no
 second browser is ever launched behind a harness that has one.
 
@@ -254,7 +254,7 @@ fn open_ignored_note(result: &Map<String, Value>) -> &'static str {
 fn open_in_harness_hint(harness: &str, dev_url: &str, self_cmd: &str) -> String {
     let _ = self_cmd;
     match harness {
-        "cursor" => format!("Open {} with browser_navigate (Cursor's browser; it reuses the tab already on that origin).", dev_url),
+        "cursor" => format!("Open {} with browser_navigate (Grok Build's browser; it reuses the tab already on that origin).", dev_url),
         "claude-code" => format!("Open {} in the Browser pane: navigate the tab already on that origin (tabs_context lists them), or preview_start with that URL when the pane is closed.", dev_url),
         "codex" => format!("Codex has no browser tool: rerun this command with --open (the system browser opens {}), or give the user that URL.", dev_url),
         _ => format!("Open {} with your harness's browser tool, reusing a tab already on that origin; without one, rerun this command with --open (the system browser), or give the user that URL.", dev_url),
@@ -321,7 +321,7 @@ fn run_boot(args: &[String], original_cwd: &std::path::Path, io: &Io, dev_url_hi
         // caller already narrowed the list.
         if !env.contains_key("IMPECCABLE_DEV_URL_CANDIDATES") {
             let mut list = vec![hint.trim_end_matches('/').to_string() + "/"];
-            list.extend(crate::dev_url::candidates(None));
+            list.extend(crate::dev_url::candidates(None, Some(original_cwd)));
             env.insert("IMPECCABLE_DEV_URL_CANDIDATES".into(), list.join(","));
         }
     }
@@ -344,6 +344,7 @@ fn run_boot(args: &[String], original_cwd: &std::path::Path, io: &Io, dev_url_hi
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
         let error = payload.get("error").and_then(Value::as_str).unwrap_or("").to_string();
         let text = match error.as_str() {
+            "no_page" => "There is nothing for Live to open yet. Offer to build the first page with impeccable craft <what they want> and start Live once it exists. Do not create a page unless the user asks for one.",
             "config_missing" | "config_invalid" => "The live config is missing or invalid: follow reference/live-setup.md to create .impeccable/live/config.json, then rerun this command.",
             "target_selection_required" => "Several apps live here: ask the user which one, then rerun this command with --target <a file inside that app>.",
             "context_missing" => "The boot refused for missing context even though this verb asks it to proceed; rerun with the boot's own flags to see why.",
@@ -528,7 +529,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         if let Some(h) = &dev_url_hint {
             candidates.push(h.trim_end_matches('/').to_string() + "/");
         }
-        candidates.extend(crate::dev_url::candidates(env.get("IMPECCABLE_DEV_URL_CANDIDATES").map(String::as_str)));
+        candidates.extend(crate::dev_url::candidates(env.get("IMPECCABLE_DEV_URL_CANDIDATES").map(String::as_str), Some(&io.cwd)));
         if let Some(u) = crate::dev_url::probe(&candidates, &token) {
             return (Some(u), true);
         }

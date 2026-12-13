@@ -11,6 +11,7 @@
 //! system types and helpers ([`design_system`]).
 
 pub mod cdp_endpoint;
+pub mod changed;
 pub mod cli;
 pub mod config;
 pub mod design_system;
@@ -24,8 +25,11 @@ pub mod list_rules;
 pub mod profiler;
 pub mod project_tokens;
 pub mod regex_matchers;
+pub mod sarif;
 pub mod skills;
+pub mod unused_ignores;
 pub mod util;
+pub mod wiring;
 
 use impeccable_common::Io;
 
@@ -61,7 +65,9 @@ pub fn looks_like_detect_target(arg: &str, cwd: &str) -> bool {
 }
 
 /// The root `impeccable --help` text (`cli.js`).
-pub const ROOT_USAGE: &str = "Usage: impeccable <command> [options]
+pub const ROOT_USAGE: &str = "Impeccable: the bar for what you ship when you build with AI agents.
+
+Usage: impeccable <command> [options]
 
 Commands:
   detect [file-or-dir-or-url...]   Scan for UI anti-patterns and design quality issues
@@ -72,6 +78,11 @@ Commands:
   update                           Update skills to the latest version
   check                            Check if skill updates are available
   telemetry off|on|status          Turn the roll API's anonymous usage data off or on, or show it
+  logout                           Sign out on this machine
+  context                          Read project context and task-focused taste
+  whoami                           Show the signed-in account
+  status                           Show what Impeccable is connected to for you, and the one next step
+  pro                              What Impeccable Pro and Team add
 
 Options:
   --help       Show this help message
@@ -81,5 +92,19 @@ Compatibility:
   impeccable skills <command>       Legacy namespace; still supported.
 ";
 
+/// `impeccable pro`: the one place the CLI explains Pro and Team, when asked (REN-3177).
+pub const PRO_USAGE: &str = "Impeccable is free and open source: the skill, the CLI, the detector and live mode, complete, with no account.
+
+Impeccable Pro and Team add more on top, with their own commands:
+  login                            Sign in to Pro or Team (installs the skills if needed)
+  loop <command>                   Install Loop, the Mac app where your agents' questions reach you, and connect your agents (install, connect, status, update, disconnect)
+  taste                            Read your taste for the kind of work (--focus web|slides|motion)
+  world <id> [--print]             Seed this project's DESIGN.md from a world in the Impeccable catalog
+  journeys <saved-journey-or-goal> One of your app's personas takes a journey through it and reports what they hit
+  walkthrough <recording>          Turn a screen recording into a Loop walkthrough (MP4, poster, chapters)
+
+More: https://impeccable.style/pro
+";
+
 /// The `impeccable init` mistake message (`cli.js`).
-pub const INIT_MESSAGE: &str = "\"init\" is not a CLI command. Type /impeccable init in your AI coding agent's chat (Claude Code, Cursor, Codex, ...), not in this terminal.\n";
+pub const INIT_MESSAGE: &str = "\"init\" is not a CLI command. Type /impeccable init in your AI coding agent's chat (Claude Code, Grok Build, Codex, ...), not in this terminal.\n";

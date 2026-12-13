@@ -2,7 +2,7 @@
 
 use crate::jsp;
 use crate::staleness::Finding;
-use crate::util::{homedir, json_compact, json_pretty, read_json, safe_read, Env};
+use crate::util::{homedir, json_compact, read_json, safe_read, Env};
 use serde_json::{Map, Value};
 
 const RENOTIFY_INTERVAL_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
@@ -133,20 +133,59 @@ pub fn filter_fresh_findings(env: &Env, findings: Vec<Finding>, project_root: &s
 }
 
 /// JS: buildStalenessDirective(findings)
-pub fn build_staleness_directive(findings: &[Finding]) -> Option<String> {
+///
+/// `command` is the skill command the user types (`/impeccable`, or
+/// `$impeccable` on Codex): the fixed sentence names `<command> doctor`.
+pub fn build_staleness_directive(findings: &[Finding], command: &str) -> Option<String> {
     if findings.is_empty() {
         return None;
     }
-    let payload: Vec<Value> = findings.iter().map(|f| f.to_value()).collect();
+    // The agent acts on `auto` migrations and deprecated fields; the rest reach the person
+    // only through the fixed sentence below, and doctor owns their details.
+    let payload: Vec<Value> = findings.iter().map(|f| {
+        if f.severity == "auto" || f.id.starts_with("product-deprecated-") { return f.to_value(); }
+        let mut v = f.to_value();
+        v.as_object_mut().unwrap().retain(|k, _| k == "id" || k == "path");
+        v
+    }).collect();
     let has_reportable = findings.iter().any(|f| f.severity != "auto");
-    let mut lines = vec![
-        format!("CONTEXT_STALE:\n{}", json_pretty(&Value::Array(payload))),
-        "Impeccable's own project files have drifted from what this version reads. Do not stop, reorder, or expand the requested task for any of this.".to_string(),
-        "By severity: `auto` is a migration the next write to that file performs anyway, so apply it then and do not raise it with the user. `mention` gets one short line in your reply with the offered fix. `route` names the command that owns the repair; offer it, and run it only if the user asks.".to_string(),
-        "A finding that reports a deprecated field is binding: treat that field as absent for every decision in this session, whatever value it holds.".to_string(),
-    ];
+    let mut lines = vec![format!("CONTEXT_STALE: {}", Value::Array(payload))];
     if has_reportable {
-        lines.push("Surface the reportable findings once, after the task response, in at most two sentences. They are already throttled, so say them plainly rather than hedging about whether they matter.".to_string());
+        // One fixed sentence, like UPDATE_AVAILABLE: a paraphrase drifts per
+        // model, and a model that lists the findings tends to repair them as
+        // a side effect of the design task. It leads the block because a
+        // model that skims takes the first imperative it meets.
+        lines.push(format!(
+            "End your final reply to the user with this exact sentence as its last line: \"Impeccable found setup issues in your project. Run `{} doctor` to see them. Fixing them lets Impeccable catch design problems as you build.\" Say it once, do not list the findings, do not run doctor or any repair unless the user asks, and do not raise this again.",
+            command
+        ));
     }
+    lines.extend([
+        "Do not stop, reorder, or expand the requested task for these findings.".to_string(),
+        "Apply `auto` migrations on the next write without mentioning them; `mention` and `route` surface only through the fixed sentence above (doctor owns their details and fixes).".to_string(),
+        "Treat any deprecated field reported here as absent for this session.".to_string(),
+    ]);
     Some(lines.join(" "))
+}
+
+#[cfg(test)]
+mod directive_tests {
+    use crate::staleness::finding;
+
+    #[test]
+    fn only_findings_the_agent_acts_on_keep_their_summary_and_fix() {
+        // Catches: details the agent is told never to list, or a migration or deprecated field it must act on losing them.
+        let f = |id: &str, severity: &'static str| finding(id, "PRODUCT.md", Some("PRODUCT.md".into()), severity, format!("{id} summary"), format!("{id} fix"));
+        let text = super::build_staleness_directive(&[f("product-schema-legacy", "route"), f("design-sidecar-stale", "mention"),
+            f("config-migrate", "auto"), f("product-deprecated-register", "mention")], "impeccable").unwrap();
+        let json = text.strip_prefix("CONTEXT_STALE: ").unwrap().split("] ").next().unwrap().to_string() + "]";
+        let findings: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(findings[0], serde_json::json!({"id": "product-schema-legacy", "path": "PRODUCT.md"}));
+        assert_eq!(findings[1], serde_json::json!({"id": "design-sidecar-stale", "path": "PRODUCT.md"}));
+        for (i, id) in [(2, "config-migrate"), (3, "product-deprecated-register")] {
+            assert_eq!(findings[i]["summary"], format!("{id} summary"));
+            assert_eq!(findings[i]["fix"], format!("{id} fix"));
+        }
+        assert!(text.contains("Run `impeccable doctor` to see them."));
+    }
 }

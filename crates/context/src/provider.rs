@@ -29,6 +29,9 @@ pub struct Provider {
     /// `<prefix>impeccable`
     pub command: String,
     pub skill_dir: Option<String>,
+    /// True when the skill runs from an OpenAI / ChatGPT plugin bundle
+    /// (`.codex-plugin/plugin.json` or `plugin.json` beside `skills/`).
+    pub is_openai_plugin: bool,
     /// How to spell this binary in printed commands
     /// (`impeccable_common::launcher::spell_self` of `self_raw`).
     pub self_cmd: String,
@@ -56,12 +59,23 @@ fn find_skill_dir_from(start: &str) -> Option<String> {
 }
 
 fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
+    // Muse keeps custom skills at <home>/workspace/custom-skills/impeccable:
+    // the folder is named `custom-skills`, not `skills`, and its parent is the
+    // Muse workspace folder.
+    let parent = jsp::dirname(skill_dir);
+    if jsp::basename(&parent) == "custom-skills" && jsp::basename(&jsp::dirname(&parent)) == "workspace" {
+        return Some("muse");
+    }
     // <root>/<harness>/skills/impeccable
     let skills = jsp::dirname(skill_dir);
     if jsp::basename(&skills) != "skills" {
         return None;
     }
-    let harness = jsp::basename(&jsp::dirname(&skills));
+    let harness_dir = jsp::dirname(&skills);
+    let harness = jsp::basename(&harness_dir);
+    if harness == "config" && jsp::basename(&jsp::dirname(&harness_dir)) == ".gemini" {
+        return Some("antigravity");
+    }
     Some(match harness.as_str() {
         ".claude" => "claude-code",
         ".cursor" => "cursor",
@@ -92,11 +106,15 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
         Some(v) => Some(jsp::resolve(cwd, &[v.trim()])),
         None => exe_path().and_then(|p| find_skill_dir_from(&jsp::dirname(&p))),
     };
+    let is_openai_plugin = skill_dir
+        .as_deref()
+        .is_some_and(crate::openai_plugin::is_openai_plugin_skill_dir);
     let id = match env.get("IMPECCABLE_PROVIDER_ID").filter(|v| !v.trim().is_empty()) {
         Some(v) => v.trim().to_string(),
         None => skill_dir
             .as_deref()
             .and_then(provider_from_skill_dir)
+            .or(if is_openai_plugin { Some("codex") } else { None })
             .unwrap_or(SOURCE_PROVIDER)
             .to_string(),
     };
@@ -107,7 +125,7 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
         None => exe_path().unwrap_or_else(|| "impeccable".to_string()),
     };
     let self_cmd = impeccable_common::launcher::spell_self(&self_raw);
-    Provider { id, command_prefix, command, skill_dir, self_cmd, self_raw }
+    Provider { id, command_prefix, command, skill_dir, is_openai_plugin, self_cmd, self_raw }
 }
 
 impl Provider {
@@ -129,6 +147,16 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn muse_skill_dir_resolves_to_muse() {
+        let base = if cfg!(windows) { r"C:\Users\u" } else { "/home/u" };
+        let dir = jsp::join(&[base, "workspace", "custom-skills", "impeccable"]);
+        assert_eq!(provider_from_skill_dir(&dir), Some("muse"));
+        // A `custom-skills` folder outside a Muse workspace is not Muse.
+        let other = jsp::join(&[base, "custom-skills", "impeccable"]);
+        assert_eq!(provider_from_skill_dir(&other), None);
+    }
 
     fn with_self(value: &str) -> Provider {
         let env: Env = [("IMPECCABLE_SELF".to_string(), value.to_string())].into_iter().collect();

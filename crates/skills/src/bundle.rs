@@ -14,7 +14,8 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::providers::{
-    opencode_global_config_dir, provider_display_name, Scope, Sys, API_BASE, PROVIDER_DIRS,
+    is_user_only_provider, opencode_global_config_dir, provider_display_name, skills_dir_name, Scope,
+    Sys, API_BASE, PROVIDER_DIRS,
 };
 use crate::util::{self, jsp};
 use crate::bundle_signature::{self, TrustedKeys, MAX_SIGNATURE_BYTES};
@@ -56,8 +57,8 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// set.
 const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn download_agent(connect: std::time::Duration, idle: std::time::Duration) -> ureq::AgentBuilder {
-    impeccable_context::http::agent_builder()
+fn download_agent(url: &str, connect: std::time::Duration, idle: std::time::Duration) -> ureq::AgentBuilder {
+    impeccable_context::http::agent_builder(url)
         .timeout_connect(connect)
         .timeout_read(idle)
         .timeout_write(idle)
@@ -79,8 +80,13 @@ fn describe_io_error(e: &std::io::Error, url: &str, idle: std::time::Duration) -
 /// through `download_file`, which streams to disk. Reads are capped at
 /// [`MAX_DOWNLOAD_BYTES`]; a longer response is an error, not a truncation.
 pub fn download(url: &str) -> Result<Vec<u8>, String> {
-    let agent = download_agent(CONNECT_TIMEOUT, IDLE_TIMEOUT).build();
-    match agent.get(url).call() {
+    // Redirects are followed hop by hop so each host gets its own proxy choice.
+    match impeccable_context::http::get_following(url, 5, |b| {
+        b.timeout_connect(CONNECT_TIMEOUT).timeout_read(IDLE_TIMEOUT).timeout_write(IDLE_TIMEOUT)
+    }) {
+        // A 3xx left over (hops ran out, no usable Location, an https to http
+        // downgrade) is a failed download, not bytes to verify.
+        Ok(res) if !(200..300).contains(&res.status()) => Err(format!("HTTP {}", res.status())),
         Ok(res) => {
             let mut body = Vec::new();
             res.into_reader()
@@ -113,7 +119,7 @@ fn ureq_fetch(url: &str) -> Result<FetchResponse, String> {
 /// One transport hop with a connect timeout and an idle timeout, and no cap
 /// on the whole transfer (see [`IDLE_TIMEOUT`]).
 fn ureq_fetch_with(url: &str, connect: std::time::Duration, idle: std::time::Duration) -> Result<FetchResponse, String> {
-    let agent = download_agent(connect, idle).redirects(0).build();
+    let agent = download_agent(url, connect, idle).redirects(0).build();
     match agent.get(url).call() {
         Ok(res) => Ok(FetchResponse {
             status: res.status(),
@@ -184,7 +190,7 @@ fn download_file_capped(
         let res = fetch(&current).map_err(Download)?;
         if res.status >= 300 && res.status < 400 {
             let Some(location) = res.location else {
-                return Err(Download(format!("HTTP {}", res.status)));
+                return Err(status_error(res.status, &parsed));
             };
             if hops_left <= 0 {
                 return Err(Download("Too many redirects".to_string()));
@@ -198,7 +204,7 @@ fn download_file_capped(
             continue;
         }
         if res.status != 200 {
-            return Err(Download(format!("HTTP {}", res.status)));
+            return Err(status_error(res.status, &parsed));
         }
         // JS-PARITY: the `if (!res.body) throw new Error('Empty response
         // body')` guard has no ureq equivalent — a response always carries a
@@ -400,6 +406,33 @@ pub enum BundleError {
     Unpack(String),
     /// An `IMPECCABLE_BUNDLE_PATH` bundle could not be read.
     Local(String),
+    /// A download host answered with a server error (5xx): an outage on its
+    /// side, which neither a retry right away nor a newer CLI fixes.
+    Outage { host: String, status: u16 },
+}
+
+/// Who runs a download host, as people know them, and where they report
+/// outages.
+fn host_owner(host: &str) -> (&str, Option<&'static str>) {
+    let github = host == "github.com"
+        || host.ends_with(".github.com")
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com");
+    if github {
+        ("GitHub", Some("https://www.githubstatus.com"))
+    } else if host == "impeccable.style" || host.ends_with(".impeccable.style") {
+        ("impeccable.style", None)
+    } else {
+        (host, None)
+    }
+}
+
+/// `Outage` for a 5xx from `url`, `Download` for any other error status.
+fn status_error(status: u16, url: &url::Url) -> BundleError {
+    match url.host_str() {
+        Some(host) if (500..600).contains(&status) => BundleError::Outage { host: host.to_string(), status },
+        _ => BundleError::Download(format!("HTTP {status}")),
+    }
 }
 
 impl BundleError {
@@ -417,14 +450,19 @@ impl BundleError {
         match self {
             BundleError::Download(e) => format!("Could not download skill bundle: {e}"),
             BundleError::Verify(e) => format!("{}{e}", bundle_signature::ERROR_PREFIX),
-            BundleError::Unpack(e) => format!("Could not unpack skill bundle: {e}"),
+            BundleError::Unpack(e) => format!("Could not unpack skill bundle: {}", util::with_write_denied_advice(e)),
             BundleError::Local(e) => e.clone(),
+            BundleError::Outage { host, status } => match host_owner(host) {
+                (owner, Some(page)) => format!("Could not download skill bundle: {owner}'s downloads are failing right now (HTTP {status} from {host}); see {page}"),
+                (owner, None) => format!("Could not download skill bundle: {owner} is failing right now (HTTP {status})"),
+            },
         }
     }
 
     fn into_detail(self) -> String {
         match self {
             BundleError::Download(e) | BundleError::Verify(e) | BundleError::Unpack(e) | BundleError::Local(e) => e,
+            BundleError::Outage { host, status } => format!("HTTP {status} from {host}"),
         }
     }
 }
@@ -435,8 +473,28 @@ impl std::fmt::Display for BundleError {
         match self {
             BundleError::Download(e) => write!(f, "Could not download skill bundle: {e}{RETRY}"),
             BundleError::Verify(e) => write!(f, "{}{e}{RETRY}", bundle_signature::ERROR_PREFIX),
-            BundleError::Unpack(e) => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
+            // A refused write fails the same way on every retry (#1785). Here
+            // that shape only comes from writing into the staging dir; a local
+            // bundle's can come from reading the person's own archive.
+            BundleError::Unpack(e) => match util::write_denied_advice(e) {
+                Some(advice) => write!(f, "Could not unpack skill bundle: {e}. Nothing was installed. {advice}"),
+                None => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
+            },
             BundleError::Local(e) => f.write_str(e),
+            BundleError::Outage { host, status } => match host_owner(host) {
+                ("impeccable.style", _) => write!(
+                    f,
+                    "Could not download skill bundle: impeccable.style's download service is failing right now (HTTP {status}). Nothing was installed. This is on our side, not your setup. Try again in a few minutes; if it keeps failing, report it at https://github.com/pbakaus/impeccable/issues/new"
+                ),
+                (owner, Some(page)) => write!(
+                    f,
+                    "Could not download skill bundle: {owner}'s downloads are failing right now (HTTP {status} from {host}). Nothing was installed. This is an outage on {owner}'s side, not a problem with your setup or the CLI, so updating won't help. Check {page} and run the same command again once {owner} has recovered."
+                ),
+                (owner, None) => write!(
+                    f,
+                    "Could not download skill bundle: {owner} is failing right now (HTTP {status}), a server error on {owner}'s side. Nothing was installed; try again later."
+                ),
+            },
         }
     }
 }
@@ -445,6 +503,17 @@ impl From<BundleError> for String {
     fn from(e: BundleError) -> String {
         e.to_string()
     }
+}
+
+/// The resolver that redirects to the signed release for this install's channel.
+/// Stable asks exactly what engines before channels asked; beta adds
+/// `?channel=beta`. `IMPECCABLE_UPDATE_HOST` (the boot update check's host) moves
+/// it too, so a staging or preview deploy can serve both; the bundle is still
+/// verified against the compiled keyring wherever it came from.
+fn bundle_resolver_url(env: &util::Env) -> String {
+    let host = env.get("IMPECCABLE_UPDATE_HOST").map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()).unwrap_or(API_BASE);
+    let channel = impeccable_context::channel::resolve(env);
+    format!("{host}/api/download/bundle/universal{}", impeccable_context::channel::bundle_query(channel))
 }
 
 fn download_remote_bundle(
@@ -468,7 +537,13 @@ fn download_and_extract_signed_bundle(
     let result = (|| -> Result<(), BundleError> {
         // Resolve once, then request both assets from that exact release. Never
         // pair a latest-version lookup with a independently changing ZIP URL.
-        let response = fetch(&format!("{API_BASE}/api/download/bundle/universal")).map_err(Download)?;
+        let resolver = bundle_resolver_url(&sys.env);
+        let response = fetch(&resolver).map_err(Download)?;
+        if (500..600).contains(&response.status) {
+            if let Ok(url) = url::Url::parse(&resolver) {
+                return Err(status_error(response.status, &url));
+            }
+        }
         if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             // An error status is the server failing; any other answer is not
             // the pinned release redirect.
@@ -557,7 +632,7 @@ pub fn list_skill_tree_files(root: &str) -> Vec<String> {
 }
 
 static PROVIDER_PATH_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\.(claude|cursor|devin|dsh|agents|agent|github|gemini|codex|grok|hermes|kiro|opencode|pi|qoder|trae|trae-cn|rovodev|vibe)/skills/").unwrap()
+    Regex::new(r"\.(claude|cursor|devin|dsh|agents|agent|github|gemini|codex|grok|hermes|kiro|opencode|pi|qoder|trae|trae-cn|rovodev|vibe)/skills/|workspace/custom-skills/").unwrap()
 });
 
 /// JS: normalizeForHash(content)
@@ -586,7 +661,7 @@ pub fn is_up_to_date(sys: &Sys, root: &str, providers: &[&str], bundle_dir: &str
         return Ok(false);
     }
     for (provider, local_skills_dir) in unique {
-        let bundle_skills_dir = jsp::join(&[bundle_dir, provider, "skills"]);
+        let bundle_skills_dir = jsp::join(&[bundle_dir, provider, skills_dir_name(provider)]);
         // JS-PARITY: a provider with no bundled skills dir `continue`s past
         // the agents check too.
         if !util::exists(&bundle_skills_dir) {
@@ -656,10 +731,11 @@ fn is_in_project_provider_link(local_skills_dir: &str, root: &str, provider: &st
     PROVIDER_DIRS
         .iter()
         .filter(|other| **other != provider)
-        .any(|other| resolved_target == jsp::join(&[root, other, "skills"]))
+        .any(|other| resolved_target == jsp::join(&[root, other, skills_dir_name(other)]))
 }
 
-/// The bundle's skill directories under `<bundle>/<provider>/skills` (real
+/// The bundle's skill directories under `<bundle>/<provider>/<skills-dir>`
+/// (`skills` for every provider except Muse's `custom-skills`; real
 /// directories only, like `Dirent.isDirectory()`).
 fn bundle_skill_dirs(src_dir: &str) -> Vec<String> {
     util::read_dir_names(src_dir)
@@ -669,17 +745,35 @@ fn bundle_skill_dirs(src_dir: &str) -> Vec<String> {
         .collect()
 }
 
+/// The outcome of `copy_provider_skills`, split so callers can tell a
+/// satisfied install from a missing bundle variant.
+pub struct CopySkillsResult {
+    /// Skill directories written this run.
+    pub written: Vec<String>,
+    /// Skill directories left in place because they already hold a linked
+    /// install: the skill is available and updates through its source
+    /// checkout, so these count as satisfied, never as "nothing
+    /// installed", and are never rewritten.
+    pub preserved_links: Vec<String>,
+}
+
 /// JS: copyProviderSkills(bundleDir, root, targets, {scope}). Returns the
-/// skill directories written (the JS returned only the count).
-pub fn copy_provider_skills(sys: &Sys, bundle_dir: &str, root: &str, targets: &[&str], scope: Option<Scope>) -> Result<Vec<String>, String> {
+/// skill directories written and the linked installs preserved (the JS
+/// returned only the count).
+pub fn copy_provider_skills(sys: &Sys, bundle_dir: &str, root: &str, targets: &[&str], scope: Option<Scope>) -> Result<CopySkillsResult, String> {
     let mut written = Vec::new();
+    let mut preserved_links = Vec::new();
     for provider in targets {
-        let src_dir = jsp::join(&[bundle_dir, provider, "skills"]);
+        let src_dir = jsp::join(&[bundle_dir, provider, skills_dir_name(provider)]);
         if !util::exists(&src_dir) {
             continue;
         }
-        let local_skills_dir = if scope == Some(Scope::User) {
-            sys.user_provider_skills_dir(root, provider)
+        let local_skills_dir = if scope == Some(Scope::User) || is_user_only_provider(provider) {
+            // User-only providers (Muse) always land in their global dir
+            // under the real home, even inside a mixed project-scope
+            // install: <project>/workspace/skills is never read by Muse.
+            let dest_root = if scope == Some(Scope::User) { root } else { sys.home.as_str() };
+            sys.user_provider_skills_dir(dest_root, provider)
         } else {
             jsp::join(&[root, provider, "skills"])
         };
@@ -690,6 +784,16 @@ pub fn copy_provider_skills(sys: &Sys, bundle_dir: &str, root: &str, targets: &[
         for skill in &skills {
             let src = jsp::join(&[&src_dir, skill]);
             let dest = jsp::join(&[&local_skills_dir, skill]);
+            if is_user_only_provider(provider) && util::is_symlink(&dest) {
+                // A linked install at the provider's actual (global)
+                // destination. Project-scope discovery cannot see that
+                // destination, so a mixed install reaches this copy with
+                // the provider looking missing; linked installs are never
+                // overwritten (checkout changes are how they update), so
+                // leave the link in place and report it as satisfied.
+                preserved_links.push(dest);
+                continue;
+            }
             util::rm_rf(&dest);
             util::copy_dir(&src, &dest)?;
             written.push(dest);
@@ -710,7 +814,7 @@ pub fn copy_provider_skills(sys: &Sys, bundle_dir: &str, root: &str, targets: &[
             }
         }
     }
-    Ok(written)
+    Ok(CopySkillsResult { written, preserved_links })
 }
 
 /// JS: skills.mjs#providerCommandsDir. Project installs land at
@@ -789,7 +893,7 @@ pub fn copy_provider_commands(sys: &Sys, bundle_dir: &str, root: &str, targets: 
 pub fn refresh_provider_skills(sys: &Sys, bundle_dir: &str, root: &str, providers: &[&str], scope: Option<Scope>) -> Result<Vec<String>, String> {
     let mut updated = Vec::new();
     for (provider, local_skills_dir) in sys.deduplicate_providers(root, providers, scope) {
-        let src_dir = jsp::join(&[bundle_dir, provider, "skills"]);
+        let src_dir = jsp::join(&[bundle_dir, provider, skills_dir_name(provider)]);
         if !util::exists(&src_dir) {
             continue;
         }
@@ -949,7 +1053,7 @@ pub fn resolve_link_source(source_value: Option<&str>, root: &str) -> Result<Lin
     if util::exists(&universal_root) {
         return Ok(LinkSource { checkout_root, bundle_root: universal_root });
     }
-    if PROVIDER_DIRS.iter().any(|p| util::exists(&jsp::join(&[&checkout_root, p, "skills"]))) {
+    if PROVIDER_DIRS.iter().any(|p| util::exists(&jsp::join(&[&checkout_root, p, skills_dir_name(p)]))) {
         return Ok(LinkSource { bundle_root: checkout_root.clone(), checkout_root });
     }
     Err(format!("Could not find compiled skills in {source_path}. Expected dist/universal/ or provider skill folders."))
@@ -975,13 +1079,20 @@ pub struct LinkResult {
 }
 
 /// JS: linkProviderSkills(bundleRoot, root, targets, {force})
-pub fn link_provider_skills(io: &mut Io, bundle_root: &str, root: &str, targets: &[&str], force: bool) -> Result<LinkResult, String> {
+pub fn link_provider_skills(sys: &Sys, io: &mut Io, bundle_root: &str, root: &str, targets: &[&str], force: bool) -> Result<LinkResult, String> {
     let mut result = LinkResult { linked: 0, already: 0, skipped: 0 };
     // JS: resolveUniqueLinkTargets
     let mut seen: Vec<String> = Vec::new();
     let mut unique: Vec<(&str, String)> = Vec::new();
     for provider in targets {
-        let local_skills_dir = jsp::join(&[root, provider, "skills"]);
+        let local_skills_dir = if is_user_only_provider(provider) {
+            // User-only providers (Muse) read skills from their global dir
+            // under the real home only: link there, never into
+            // <project>/workspace/custom-skills, which Muse does not read.
+            sys.user_provider_skills_dir(&sys.home, provider)
+        } else {
+            jsp::join(&[root, provider, skills_dir_name(provider)])
+        };
         util::mkdir_p(&local_skills_dir)?;
         let real = util::realpath(&local_skills_dir).unwrap_or_else(|| local_skills_dir.clone());
         if seen.contains(&real) {
@@ -991,7 +1102,7 @@ pub fn link_provider_skills(io: &mut Io, bundle_root: &str, root: &str, targets:
         unique.push((provider, local_skills_dir));
     }
     for (provider, local_skills_dir) in unique {
-        let src_dir = jsp::join(&[bundle_root, provider, "skills"]);
+        let src_dir = jsp::join(&[bundle_root, provider, skills_dir_name(provider)]);
         if !util::exists(&src_dir) {
             continue;
         }
@@ -1004,7 +1115,7 @@ pub fn link_provider_skills(io: &mut Io, bundle_root: &str, root: &str, targets:
                     continue;
                 }
                 if !force {
-                    io.err(&format!("Skipped existing {provider}/skills/{skill}. Use --force to replace it with a link.\n"));
+                    io.err(&format!("Skipped existing {provider}/{}/{skill}. Use --force to replace it with a link.\n", skills_dir_name(provider)));
                     result.skipped += 1;
                     continue;
                 }
@@ -1024,6 +1135,31 @@ pub fn link_provider_skills(io: &mut Io, bundle_root: &str, root: &str, targets:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_resolver_follows_channel_and_update_host() {
+        let home = std::env::temp_dir().join(format!("impeccable-bundle-channel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let h = home.to_string_lossy().into_owned();
+        let env = |extra: &[(&str, &str)]| -> util::Env {
+            let mut e: util::Env = [("HOME".into(), h.clone()), ("USERPROFILE".into(), h.clone())].into();
+            e.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            e
+        };
+        // Stable is byte-identical to what engines before channels requested.
+        assert_eq!(bundle_resolver_url(&env(&[])), format!("{API_BASE}/api/download/bundle/universal"));
+        assert_eq!(bundle_resolver_url(&env(&[("IMPECCABLE_CHANNEL", "beta")])), format!("{API_BASE}/api/download/bundle/universal?channel=beta"));
+        assert_eq!(bundle_resolver_url(&env(&[("IMPECCABLE_CHANNEL", "nightly")])), format!("{API_BASE}/api/download/bundle/universal"));
+        assert_eq!(
+            bundle_resolver_url(&env(&[("IMPECCABLE_UPDATE_HOST", "https://preview.example.dev/"), ("IMPECCABLE_CHANNEL", "beta")])),
+            "https://preview.example.dev/api/download/bundle/universal?channel=beta"
+        );
+        // A saved channel counts like the variable.
+        impeccable_context::channel::save(&env(&[]), impeccable_context::channel::Channel::Beta).ok().unwrap();
+        assert!(bundle_resolver_url(&env(&[])).ends_with("?channel=beta"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     /// A one-shot HTTP server on 127.0.0.1 that sends `chunks` pieces of a
     /// `chunks * 1024`-byte body, sleeping `gap` before each.
@@ -1190,7 +1326,7 @@ mod tests {
         }
         for case in ["connect", "zip-stall"] {
             let root = tmp_dir(case);
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 match (case, url) {
                     ("connect", _) => Err("connection refused".into()),
@@ -1219,11 +1355,91 @@ mod tests {
         assert!(BundleError::Verify("digest mismatch".into()).is_fatal_over_existing_install());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_staging_write_says_the_sandbox_blocked_it() {
+        // Catches (#1785): Cursor's sandbox refusing `.cursor/agents` in the staging dir, told as "retry or update the CLI".
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_dir("denied");
+        let staging = format!("{root}/impeccable-update-xjzicl");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = std::fs::create_dir(format!("{staging}/probe")).is_ok();
+        let detail = extract_zip(&zip_bytes(&[(".cursor/agents/impeccable.md", b"agent")]), &staging, "/");
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+        util::rm_rf(&root);
+        if writable {
+            return; // root ignores the mode
+        }
+        let detail = detail.unwrap_err();
+        assert_eq!(detail, format!("EACCES: permission denied, mkdir '{staging}/.cursor/agents'"));
+        let error = BundleError::Unpack(detail);
+        for text in [error.to_string(), error.summary()] {
+            assert!(text.starts_with("Could not unpack skill bundle: EACCES"), "{text}");
+            assert!(text.contains(&format!("sandbox, or the folder's permissions, blocked writing to {staging}/.cursor/agents.")), "{text}");
+            assert!(text.contains("Run the same command again with permission to write outside the sandbox"), "{text}");
+            assert!(!text.contains("retry") && !text.contains("update the CLI") && !text.contains("report it"), "{text}");
+        }
+        assert!(error.to_string().contains("Nothing was installed."), "{error}");
+        assert!(!error.is_fatal_over_existing_install());
+        // EPERM, what macOS sandboxes return, reads the same.
+        let eperm = util::node_error("mkdir", "/p/.agents/skills/impeccable", &std::io::Error::from_raw_os_error(libc::EPERM));
+        assert!(util::write_denied_advice(&eperm).is_some_and(|a| a.contains("blocked writing to /p/.agents/skills/impeccable.")), "{eperm}");
+        // Anything else keeps the retry advice, and a line that already wraps the error is left alone.
+        assert!(BundleError::Unpack("No space left on device (os error 28)".into()).to_string().contains("retry or update the CLI"));
+        assert_eq!(util::write_denied_advice(&format!("Install failed: {eperm}")), None);
+        // A local bundle's failure can be a refused read of the person's own archive, so it gets no write advice.
+        assert_eq!(BundleError::Local(eperm.clone()).to_string(), eperm);
+    }
+
+    #[test]
+    fn a_server_error_says_whose_outage_it_is() {
+        // Catches (#1340, #1341): GitHub answering 504 for hours, told to users as "retry or update the CLI", as if their setup or the CLI were at fault.
+        let release = "https://github.com/pbakaus/impeccable/releases/download/skill-v4.2.0/universal.zip";
+        let storage = "https://release-assets.githubusercontent.com/github-production-release-asset/1";
+        for (failing, who, page) in [
+            ("release-assets.githubusercontent.com", "GitHub", Some("https://www.githubstatus.com")),
+            ("github.com", "GitHub", Some("https://www.githubstatus.com")),
+            ("impeccable.style", "impeccable.style", None),
+        ] {
+            let root = tmp_dir(&format!("outage-{failing}"));
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
+            let mut fetch = |url: &str| -> Result<FetchResponse, String> {
+                let host = url::Url::parse(url).unwrap().host_str().unwrap().to_string();
+                let (status, location) = if host == failing {
+                    (504, None)
+                } else if url.ends_with("/api/download/bundle/universal") {
+                    (302, Some(release.to_string()))
+                } else if host == "github.com" {
+                    (302, Some(storage.to_string()))
+                } else {
+                    panic!("unexpected request {url}")
+                };
+                Ok(FetchResponse { status, location, body: Box::new(std::io::empty()) })
+            };
+            let error = download_remote_bundle(&sys, &mut fetch, Ok(Default::default())).unwrap_err();
+            let text = error.to_string();
+            assert!(text.starts_with("Could not download skill bundle: "), "{text}");
+            assert!(text.contains("HTTP 504"), "{text}");
+            assert!(text.contains(&format!("on {who}'s side")) || (who == "impeccable.style" && text.contains("on our side")), "{text}");
+            assert!(!text.contains("update the CLI"), "updating can't fix someone else's outage: {text}");
+            assert!(text.contains("Nothing was installed"), "{text}");
+            match page {
+                Some(page) => assert!(text.contains(page), "{text}"),
+                None => assert!(text.contains("https://github.com/pbakaus/impeccable/issues/new"), "{text}"),
+            }
+            assert!(!error.is_fatal_over_existing_install());
+            assert!(error.summary().contains("HTTP 504") && error.summary().contains(who), "{}", error.summary());
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+            util::rm_rf(&root);
+        }
+    }
+
     #[test]
     fn release_resolution_accepts_standard_redirects_only() {
         for status in [200, 300, 301, 302, 303, 304, 305, 306, 307, 308, 404] {
             let root = tmp_dir(&format!("redirect-{status}"));
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut requests = 0;
             let mut fetch = |_: &str| -> Result<FetchResponse, String> {
                 requests += 1;
@@ -1266,18 +1482,28 @@ mod tests {
             "size": zip.len(), "sha256": digest, "signature": hex(key.sign(payload.as_bytes()).as_ref()),
         })).unwrap();
         let release = "https://github.com/pbakaus/impeccable/releases/download/skill-v4.2.0/universal.zip";
-        for case in ["valid", "tampered", "missing", "oversized", "downgrade", "malformed-zip", "invalid-signature"] {
+        for case in ["valid", "valid-beta", "tampered", "missing", "oversized", "downgrade", "malformed-zip", "invalid-signature"] {
             let root = tmp_dir(case);
             let temp = format!("{root}/temp");
             std::fs::create_dir(&temp).unwrap();
             let installed = format!("{root}/existing-skill.md");
             std::fs::write(&installed, "user's existing skill").unwrap();
-            let sys = Sys::new([("TMPDIR".into(), temp.clone()), ("TEMP".into(), temp.clone())].into(), root.clone());
+            let mut env: util::Env = [("TMPDIR".into(), temp.clone()), ("TEMP".into(), temp.clone()), ("HOME".into(), temp.clone()), ("USERPROFILE".into(), temp.clone())].into();
+            // The beta channel asks the resolver for the beta release, then verifies it exactly as stable.
+            if case == "valid-beta" {
+                env.insert("IMPECCABLE_CHANNEL".into(), "beta".into());
+            }
+            let sys = Sys::new(env, root.clone());
+            let resolver = if case == "valid-beta" {
+                format!("{API_BASE}/api/download/bundle/universal?channel=beta")
+            } else {
+                format!("{API_BASE}/api/download/bundle/universal")
+            };
             let mut requested = Vec::new();
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 requested.push(url.to_string());
                 let mut res = FetchResponse { status: 200, location: None, body: Box::new(std::io::Cursor::new(Vec::new())) };
-                if url.ends_with("/api/download/bundle/universal") {
+                if url == resolver {
                     res.status = 302;
                     res.location = Some(release.into());
                 } else if url == format!("{release}.sig.json") {
@@ -1298,7 +1524,7 @@ mod tests {
                 Ok(res)
             };
             let result = download_and_extract_signed_bundle(&sys, &mut fetch, &keys);
-            if case == "valid" {
+            if case.starts_with("valid") {
                 let staging = result.unwrap();
                 assert_eq!(std::fs::read_to_string(format!("{staging}/.claude/skills/impeccable/SKILL.md")).unwrap(), "verified skill");
                 assert!(!util::exists(&format!("{staging}/bundle.zip")));
@@ -1318,7 +1544,7 @@ mod tests {
             }
             assert_eq!(std::fs::read_to_string(&installed).unwrap(), "user's existing skill");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0, "staging leak in {case}");
-            assert_eq!(requested[0], format!("{API_BASE}/api/download/bundle/universal"));
+            assert_eq!(requested[0], resolver);
             assert_eq!(requested[1], format!("{release}.sig.json"));
             util::rm_rf(&root);
         }

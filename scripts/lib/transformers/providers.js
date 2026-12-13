@@ -3,7 +3,11 @@
  *
  * Each config specifies:
  * - provider: key into PROVIDER_PLACEHOLDERS (e.g. 'claude-code')
- * - configDir: dot-directory name (e.g. '.claude')
+ * - configDir: dot-directory name (e.g. '.claude'); Muse uses 'workspace'
+ * - skillsDirName: optional folder under configDir holding skills
+ *   (default 'skills'; Muse uses 'custom-skills')
+ * - hooksManifestDir: optional dot-directory the hook manifest is written
+ *   under when the harness reads it from outside configDir (Antigravity)
  * - displayName: human-readable name for log output (e.g. 'Claude Code')
  * - providerTags: markdown block tags kept for this target (e.g. <codex>...</codex>)
  * - frontmatterFields: which optional fields to emit beyond name + description
@@ -16,7 +20,7 @@ export const PROVIDERS = {
     provider: 'cursor',
     providerTags: ['cursor'],
     configDir: '.cursor',
-    displayName: 'Cursor',
+    displayName: 'Grok Build',
     frontmatterFields: ['license', 'compatibility', 'metadata'],
     // Cursor subagents: `.cursor/agents/<name>.md` at repo level,
     // `~/.cursor/agents/` at user level. Project agents take precedence over
@@ -184,7 +188,7 @@ export const PROVIDERS = {
     provider: 'grok',
     providerTags: ['grok'],
     configDir: '.grok',
-    displayName: 'Grok Build',
+    displayName: 'Grok Build TUI',
     // Grok's skill frontmatter matches the Agent Skills spec plus Claude-style
     // extensions (user-invocable, argument-hint, allowed-tools, model, effort).
     // See https://docs.x.ai/build/features/skills-plugins-marketplaces and
@@ -203,6 +207,14 @@ export const PROVIDERS = {
     configDir: '.agent',
     displayName: 'Antigravity',
     frontmatterFields: ['license', 'compatibility', 'metadata', 'allowed-tools'],
+    emitHooks: 'antigravity',
+    // Antigravity discovers workspace hooks from `.agents/hooks.json` (or
+    // global `~/.gemini/config/hooks.json`), not from beside its skills in
+    // `.agent/`. `hooksManifestDir` names the folder the manifest is written
+    // under, in place of `configDir`, in every output: the provider dist,
+    // the universal bundle, and the root harness sync.
+    hooksManifestDir: '.agents',
+    hooksManifestRel: 'hooks.json',
   },
   hermes: {
     provider: 'hermes',
@@ -217,6 +229,23 @@ export const PROVIDERS = {
     // .hermes/plugins/, since Hermes hooks are in-process plugin callbacks.
     frontmatterFields: ['license', 'compatibility', 'metadata'],
     pluginPayload: { source: 'hermes-plugin', dest: 'plugins/impeccable-design-hook' },
+  },
+  muse: {
+    provider: 'muse',
+    providerTags: ['muse'],
+    // Muse (Meta's personal AI agent) has no dot-dir config folder: user
+    // custom skills live in ~/workspace/custom-skills/<name>/SKILL.md, so
+    // the generated layout is workspace/custom-skills/ rather than the
+    // usual <dot-dir>/skills/. Muse reads only the `name` and
+    // `description` frontmatter fields, so no optional fields are emitted;
+    // the version rides under `metadata` like the Codex build. Muse has
+    // no documented hooks or subagent file format, so no emitHooks /
+    // agentFormat.
+    configDir: 'workspace',
+    skillsDirName: 'custom-skills',
+    displayName: 'Muse',
+    frontmatterFields: [],
+    versionInMetadata: true,
   },
   devin: {
     provider: 'devin',
