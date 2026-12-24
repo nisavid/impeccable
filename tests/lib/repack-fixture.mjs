@@ -85,12 +85,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
       browserLoopback: 'No browser operations in this fixture.',
       processAndFilesystemAuthority: 'Local fixture subprocesses and temporary files.',
     },
-    files: skills.filter(file => policy.runtimeFiles.includes(file.name)).map(file => ({ path: file.name, sha256: sha256(file.bytes) })),
-    engine: {
-      version: skills.find(file => file.name === 'scripts/VERSION').bytes.toString().trim(),
-      checksumManifestSha256: sha256(skills.find(file => file.name === 'scripts/engine-checksums.txt').bytes),
-      checksums: { 'impeccable-linux-x64': 'd'.repeat(64) },
-    },
+    files: skills.filter(file => policy.runtimeFiles.includes(file.name) && !['scripts/VERSION', 'scripts/engine-checksums.txt'].includes(file.name)).map(file => ({ path: file.name, sha256: sha256(file.bytes) })),
   };
   if (claude) {
     policy.claude = {

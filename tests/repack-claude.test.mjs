@@ -59,6 +59,7 @@ test('builds a deterministic Claude plugin tree and catalog beside the portable 
   assert.equal(mapping.get('LICENSE').origin, 'source-commit');
   assert.deepEqual(provenance.inventory.map(entry => entry.path), [...files.keys()].filter(name => name.startsWith(plugin) && name !== `${plugin}RELEASE.json`).map(name => name.slice(plugin.length)).sort());
   assert.ok(provenance.transformations.length > 0);
+  assert.deepEqual(provenance.observedEngine, first.candidate.observedEngine);
   // The release and candidate records identify the staged plugin tree and the reviewed exclusions.
   const listing = [...input.pluginListing].sort();
   assert.deepEqual(provenance.pluginTree, { listingSha256: sha256(json(listing)), files: listing.length, excludedSourcePaths: ['plugin/.claude-plugin/plugin.json', 'plugin/.grok-plugin/plugin.json'] });
