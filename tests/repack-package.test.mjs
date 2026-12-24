@@ -231,7 +231,7 @@ test('accepts a new engine version named by the signed archive with no policy ch
 
 test('states in the candidate limits that the engine is upstream\'s and unreviewed', () => {
   const engineLimits = input => buildCandidate(input).candidate.limits.filter(limit => limit.startsWith('The engine is upstream\'s.'));
-  assert.deepEqual(engineLimits(fixture(bumpEngine)), ['The engine is upstream\'s. Its identity, version 0.1.55 and the platform checksums it lists, is checked against the signed archive; the fork does not review its behavior.']);
+  assert.deepEqual(engineLimits(fixture(bumpEngine)), ['The engine is upstream\'s. The signed archive names version 0.1.55 and a checksum for each platform asset. The build checks that these records are well formed, name one version, and cover every required platform. The fork does not review the engine\'s behavior.']);
   assert.match(engineLimits(fixture())[0], /version 0\.1\.18 /);
 });
 

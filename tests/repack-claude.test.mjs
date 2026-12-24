@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readZip } from '../scripts/lib/repack-zip.mjs';
 import { buildCandidate } from '../scripts/lib/repack-package.mjs';
 import { sha256, validateCandidate, writeCandidate } from '../scripts/repack.mjs';
-import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, file, fixture, json, literalOrigins, rebind, repin, source, sourcePin, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
+import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, engineManifest, file, fixture, json, literalOrigins, rebind, repin, source, sourcePin, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
 
 const claudeFiles = result => new Map(result.claude.files.map(entry => [entry.name, entry]));
 const plugin = 'plugins/impeccable/';
@@ -187,6 +187,12 @@ test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () 
   // A non-markdown upstream plugin file that differs from the signed copy is taken from
   // the source commit, and then fails the runtime equality with the Codex skill.
   rejects(repin(fixture(), 'plugin/skills/impeccable/scripts/impeccable', { bytes: '#!/bin/sh\nexit 0\n' }), /Claude runtime differs from the enrolled Codex runtime: scripts\/impeccable/);
+
+  // The runtime baseline leaves out the engine identity files, so this equality is
+  // what ties the Claude copies to the identity read from the signed Codex copies.
+  for (const [name, bytes] of [['scripts/VERSION', '0.1.19\n'], ['scripts/engine-checksums.txt', engineManifest('0.1.18', '56789')]]) {
+    rejects(repin(fixture(), `plugin/skills/impeccable/${name}`, { bytes }), new RegExp(`Claude runtime differs from the enrolled Codex runtime: ${name.replaceAll('.', '\\.')}`));
+  }
 
   // The Claude runtime, executable, and required inventories equal the enrolled ones.
   const droppedRuntime = withArchive(archive => { archive.skill = archive.skill.filter(entry => entry.name !== 'scripts/engine-checksums.txt'); });
