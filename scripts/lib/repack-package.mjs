@@ -71,12 +71,12 @@ export function verifyInputs({ universal, signature, sources, pin, policy, proce
   safePath(policy.skillPrefix, true); safePath(policy.projectHooksPath); safePath(policy.projectSkillPath);
   if (!policy.skillPrefix.endsWith('/') || policy.projectSkillPath + '/' !== policy.skillPrefix) fail('Unsupported skill layout enrollment.');
   const skill = archive.filter(file => file.name.startsWith(policy.skillPrefix)).map(file => ({ ...file, name: file.name.slice(policy.skillPrefix.length) }));
-  const capabilities = validateSkill(skill, policy);
+  const { capabilities, observedEngine } = validateSkill(skill, policy);
   // The Claude output is built only when the reviewed policy enrolls it.
   const claudePins = Object.hasOwn(policy, 'claude')
     ? policy.claude.sourceFiles.map(expected => ({ ...expected, bytes: given.get(expected.path).bytes }))
     : null;
-  return { archive, sourceMap, claudePins, skill, signature: { keyId: envelope.keyId, sha256: envelope.sha256, verified: true }, capabilities };
+  return { archive, sourceMap, claudePins, skill, signature: { keyId: envelope.keyId, sha256: envelope.sha256, verified: true }, capabilities, observedEngine };
 }
 
 function transformHooks(hooks, projectSkillPath) {
@@ -89,45 +89,56 @@ function transformHooks(hooks, projectSkillPath) {
   return visit(hooks);
 }
 
+// These two signed files name the upstream engine. Their content is checked as
+// an identity on every build instead of being pinned in the runtime baseline.
+const ENGINE_VERSION_FILE = 'scripts/VERSION';
+const ENGINE_CHECKSUMS_FILE = 'scripts/engine-checksums.txt';
+const ENGINE_IDENTITY_FILES = [ENGINE_VERSION_FILE, ENGINE_CHECKSUMS_FILE];
+// Together these cover every platform the launchers support: Windows on ARM
+// falls back to the x64 asset. A manifest may list more.
+const REQUIRED_ENGINE_ASSETS = ['impeccable-darwin-arm64', 'impeccable-darwin-x64', 'impeccable-linux-x64', 'impeccable-linux-arm64', 'impeccable-windows-x64.exe'];
+
+// Derives the engine identity from the verified archive's own files, which must
+// be well formed and name one version throughout. VERSION may end in one line
+// ending, and records use only spaces and tabs. The result is an observation.
+function readEngineIdentity(files) {
+  const version = checkedFile(files, ENGINE_VERSION_FILE).bytes.toString('utf8').replace(/\r?\n$/, '');
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) fail(`Malformed engine version: ${ENGINE_VERSION_FILE}`);
+  const manifest = checkedFile(files, ENGINE_CHECKSUMS_FILE).bytes;
+  const rows = manifest.toString('utf8').split('\n').map(line => line.replace(/^[ \t\r]+|[ \t\r]+$/g, '')).filter(line => line && !line.startsWith('#'));
+  if (!rows.length) fail(`No engine checksum records: ${ENGINE_CHECKSUMS_FILE}`);
+  const checksums = {};
+  for (const row of rows) {
+    const [rowVersion, asset, checksum, extra] = row.split(/[ \t]+/);
+    if (extra !== undefined || !/^impeccable-[a-z0-9-]+(?:\.exe)?$/.test(asset) || !/^[0-9a-f]{64}$/.test(checksum) || Object.hasOwn(checksums, asset)) {
+      fail('Malformed or duplicate engine checksum record.');
+    }
+    if (rowVersion !== version) fail(`Engine checksum record does not name the version in ${ENGINE_VERSION_FILE}: ${asset}`);
+    checksums[asset] = checksum;
+  }
+  const missing = REQUIRED_ENGINE_ASSETS.filter(asset => !Object.hasOwn(checksums, asset));
+  if (missing.length) fail(`Engine checksums lack a required platform asset: ${missing.join(', ')}`);
+  return { version, checksumManifestSha256: hash(manifest), checksums };
+}
+
 function validateRuntimeBaseline(gated, files, baseline) {
   const areas = ['hookExecution', 'executableSelection', 'engineAcquisition', 'cacheMutation', 'networkDestinations', 'browserLoopback', 'processAndFilesystemAuthority'];
   if (!baseline || !Array.isArray(baseline.files) || !areas.every(area => typeof baseline.capabilities?.[area] === 'string' && baseline.capabilities[area].trim())) {
     fail('Complete reviewed runtime baseline required.');
   }
-  const engine = baseline.engine;
-  if (typeof engine?.version !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(engine.version) ||
-      typeof engine.checksumManifestSha256 !== 'string' || !engine.checksums || Array.isArray(engine.checksums) ||
-      typeof engine.checksums !== 'object' || !Object.keys(engine.checksums).length) {
-    fail('Complete reviewed engine identity required.');
+  // An older policy pins the engine. Ignoring that pin would let it look
+  // enforced, so the policy must drop it.
+  if (Object.hasOwn(baseline, 'engine') || baseline.files.some(file => ENGINE_IDENTITY_FILES.includes(file?.path))) {
+    fail(`Runtime baseline must not pin the engine; remove runtimeBaseline.engine and the ${ENGINE_IDENTITY_FILES.join(' and ')} hashes.`);
   }
-  digest(engine.checksumManifestSha256);
-  for (const [asset, checksum] of Object.entries(engine.checksums)) {
-    if (!/^impeccable-[a-z0-9-]+(?:\.exe)?$/.test(asset) || typeof checksum !== 'string') fail('Invalid enrolled engine checksum.');
-    digest(checksum);
-  }
-  const version = checkedFile(files, 'scripts/VERSION').bytes.toString('utf8').trim();
-  const manifest = checkedFile(files, 'scripts/engine-checksums.txt').bytes;
-  if (version !== engine.version || hash(manifest) !== engine.checksumManifestSha256) {
-    fail('Engine identity changed; investigate before construction.');
-  }
-  const rows = manifest.toString('utf8').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
-  const checksums = {};
-  for (const row of rows) {
-    const [rowVersion, asset, checksum, extra] = row.split(/\s+/);
-    if (rowVersion !== version || extra !== undefined || !/^impeccable-[a-z0-9-]+(?:\.exe)?$/.test(asset) ||
-        !/^[0-9a-f]{64}$/.test(checksum) || Object.hasOwn(checksums, asset)) {
-      fail('Malformed or duplicate engine checksum record.');
-    }
-    checksums[asset] = checksum;
-  }
-  same(Object.entries(checksums).sort(), Object.entries(engine.checksums).sort(), 'Engine checksum records changed; investigate before construction.');
-  same(baseline.files.map(file => file?.path).sort(), gated.map(file => file.name).sort(), 'Runtime baseline must bind every runtime file and executable exactly once.');
+  const bound = gated.filter(file => !ENGINE_IDENTITY_FILES.includes(file.name));
+  same(baseline.files.map(file => file?.path).sort(), bound.map(file => file.name).sort(), 'Runtime baseline must bind every runtime file and executable, other than the engine identity files, exactly once.');
   for (const expected of baseline.files) {
     if (typeof expected.sha256 !== 'string') fail('Invalid runtime baseline digest.');
     digest(expected.sha256);
     if (hash(files.get(expected.path).bytes) !== expected.sha256) fail(`Runtime bytes changed; investigate before construction: ${expected.path}`);
   }
-  return { runtimeBaselineSha256: hash(jsonBytes(baseline)), engine };
+  return hash(jsonBytes(baseline));
 }
 
 function validateSkill(skill, policy) {
@@ -139,15 +150,17 @@ function validateSkill(skill, policy) {
   same(executables, [...policy.executableFiles].sort(), 'Upstream executable inventory changed; review capabilities.');
   const runtime = skill.filter(file => isRuntimeFile(file.name));
   same(runtime.map(file => file.name).sort(), [...policy.runtimeFiles].sort(), 'Upstream runtime-file inventory changed; review capabilities.');
-  // The origin scan and content baseline cover runtime files plus every
-  // executable, so an enrolled executable outside the runtime paths cannot
-  // change bytes unnoticed. The runtimeFiles inventory itself is unchanged.
+  // The origin scan covers runtime files plus every executable, and the
+  // content baseline covers the same files except the engine identity files,
+  // so an enrolled executable outside the runtime paths cannot change bytes
+  // unnoticed. The runtimeFiles inventory itself is unchanged.
   const gated = skill.filter(file => isRuntimeFile(file.name) || file.mode & 0o111);
   const origins = [...new Set(gated.flatMap(file => [...file.bytes.toString('utf8').matchAll(/https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?/g)].map(match => match[0])))].sort();
   same(origins, [...policy.runtimeOrigins].sort(), 'Upstream literal runtime origins changed; review capabilities.');
-  const baselineEvidence = validateRuntimeBaseline(gated, files, policy.runtimeBaseline);
+  const runtimeBaselineSha256 = validateRuntimeBaseline(gated, files, policy.runtimeBaseline);
+  const observedEngine = readEngineIdentity(files);
   validateSupportLinks(skill, files);
-  return { executables, runtimeFiles: runtime.map(file => file.name).sort(), literalRuntimeOrigins: origins, ...baselineEvidence };
+  return { capabilities: { executables, runtimeFiles: runtime.map(file => file.name).sort(), literalRuntimeOrigins: origins, runtimeBaselineSha256 }, observedEngine };
 }
 
 export function buildCandidate(input) {
@@ -165,13 +178,13 @@ export function checkEnrollment(input) {
   return {
     schema: 1, upstream: { version: pin.version, tag: pin.tag, commit: pin.commit }, procedureRevision,
     inputsSha256: hash(jsonBytes({ pin, policy })), policySha256: result.candidate.policySha256,
-    claude: Boolean(result.claude), ...(result.claude && { pluginTree: result.candidate.claude.pluginTree }), checks: result.candidate.checks,
+    claude: Boolean(result.claude), ...(result.claude && { pluginTree: result.candidate.claude.pluginTree }), observedEngine: result.candidate.observedEngine, checks: result.candidate.checks,
   };
 }
 
 function assembleCandidate(input) {
   const { pin, policy, version, procedureRevision, reservation } = input;
-  const { archive, sourceMap, claudePins, skill, signature, capabilities } = verifyInputs(input);
+  const { archive, sourceMap, claudePins, skill, signature, capabilities, observedEngine } = verifyInputs(input);
   const projectHooks = JSON.parse(checkedFile(new Map(archive.map(file => [file.name, file])), policy.projectHooksPath).bytes);
   const hooks = transformHooks(projectHooks, policy.projectSkillPath);
   same(hooks, policy.hooks, 'Upstream hooks changed; review integration enrollment.');
@@ -194,7 +207,7 @@ function assembleCandidate(input) {
   for (const [name, value] of [['plugin.json', root], ['.codex-plugin/plugin.json', overlay], ['hooks/hooks.json', hooks]]) payload.push({ name, mode: 0o644, bytes: jsonBytes(value) });
   const allocation = reservation && { version, upstream: pin.version, advance: reservation.advance ?? false, exposureInventorySha256: reservation.exposureInventorySha256, exposedVersions: [...new Set(reservation.exposureInventory.records.map(record => record.version))].sort() };
   const reservationSha256 = reservation && hash(jsonBytes(reservation));
-  const provenance = { schema: 1, upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: hash(jsonBytes(policy)), signature, capabilities, transformations: [
+  const provenance = { schema: 1, upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: hash(jsonBytes(policy)), signature, capabilities, observedEngine, transformations: [
     'Copy complete signed Codex skill subtree verbatim to skills/impeccable, retaining Unix modes.',
     'Copy source-bound license, notices, and icon; preserve upstream manifest authorship and metadata.',
     'Set wrapper repository and allocated repack version; add portable manifest and full OpenAI overlay.',
@@ -203,11 +216,11 @@ function assembleCandidate(input) {
   payload.push({ name: 'RELEASE.json', mode: 0o644, bytes: jsonBytes(provenance) });
   const claude = claudePins && buildClaudePackage({
     archive, codexSkill: skill, policy, pins: claudePins, pluginListing: input.pluginListing, sourceMap, manifest, version,
-    provenance: { upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: provenance.policySha256, signature, capabilities },
+    provenance: { upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: provenance.policySha256, signature, capabilities, observedEngine },
   });
   const bytes = writeZip(payload);
   const catalog = { name: 'impeccable', interface: { displayName: 'Impeccable' }, plugins: [{ name: 'impeccable', source: { source: 'local', path: './plugins/impeccable' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Creativity' }] };
-  const candidate = { schema: 1, version, tag: `repack-v${version}`, qualification: 'required', upstream: pin, procedureRevision, reservationSha256, policySha256: provenance.policySha256, archive: { name: `impeccable-${version}.zip`, size: bytes.length, sha256: hash(bytes) }, inventory: inventory(payload), marketplaceCatalogSha256: hash(jsonBytes(catalog)), checks: { signature, payloadFidelity: true, archiveStructure: true }, limits: ['The caller verifies the executing procedure revision. The repacker compares the supplied revision with the reservation.', 'Source supplemental hashes identify inputs but do not independently authenticate their publisher.', 'Runtime-origin inventory recognizes literal http(s) origins only; dynamic behavior requires reviewed enrollment and runtime qualification.', 'Relative-link validation checks inline angle-bracket destinations and bare destinations with balanced parentheses. It allows surrounding whitespace and optional quoted titles and skips code spans and line-leading fences. Client discovery, hook delivery, engine execution, and synchronization require separate observations.'] };
+  const candidate = { schema: 1, version, tag: `repack-v${version}`, qualification: 'required', upstream: pin, procedureRevision, reservationSha256, policySha256: provenance.policySha256, observedEngine, archive: { name: `impeccable-${version}.zip`, size: bytes.length, sha256: hash(bytes) }, inventory: inventory(payload), marketplaceCatalogSha256: hash(jsonBytes(catalog)), checks: { signature, payloadFidelity: true, archiveStructure: true }, limits: ['The caller verifies the executing procedure revision. The repacker compares the supplied revision with the reservation.', 'Source supplemental hashes identify inputs but do not independently authenticate their publisher.', 'Runtime-origin inventory recognizes literal http(s) origins only; dynamic behavior requires reviewed enrollment and runtime qualification.', 'Relative-link validation checks inline angle-bracket destinations and bare destinations with balanced parentheses. It allows surrounding whitespace and optional quoted titles and skips code spans and line-leading fences. Client discovery, hook delivery, engine execution, and synchronization require separate observations.', `The engine is upstream's. The signed archive names version ${observedEngine.version} and a checksum for each platform asset. The build checks that these records are well formed, name one version, and cover every required platform. The fork does not review the engine's behavior.`] };
   if (claude) {
     candidate.claude = claude.record;
     candidate.limits.push('The Claude tree equals the pinned upstream plugin inventory; files that differ from the signed archive come from the source commit, whose hashes identify inputs and do not authenticate their publisher. Client loading, hook delivery, and the local commit require separate observations.');

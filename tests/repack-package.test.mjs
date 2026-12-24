@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ENGINE_MISSING_MESSAGE, findEngineBinary } from './lib/engine-bin.mjs';
-import { fixture, file, json, literalOrigins, repin, source, stageSources } from './lib/repack-fixture.mjs';
+import { engineAssets, engineManifest, engineRecord, fixture, file, json, literalOrigins, rebind, repin, source, stageSources } from './lib/repack-fixture.mjs';
 
 test('builds byte-identical portable and marketplace payloads preserving upstream files and hooks', () => {
   const input = fixture();
@@ -164,7 +164,7 @@ test('stops changed runtime behavior with the same filenames, modes, and literal
   });
   const unchanged = fixture();
   const checked = verifyInputs(unchanged);
-  assert.equal(checked.capabilities.engine.version, '0.1.18');
+  assert.equal(checked.observedEngine.version, '0.1.18');
   assert.equal(checked.capabilities.runtimeBaselineSha256, sha256(json(unchanged.policy.runtimeBaseline)));
   assert.doesNotThrow(() => buildCandidate(unchanged));
   assert.deepEqual(input.policy.runtimeFiles, unchanged.policy.runtimeFiles);
@@ -187,7 +187,7 @@ test('binds the bytes and origins of an enrolled executable outside the runtime 
   const reviewed = withHelper(reviewedBytes);
   assert.deepEqual(reviewed.policy.runtimeFiles, fixture().policy.runtimeFiles, 'the runtime-file inventory does not list the helper');
   bind(reviewed);
-  assert.throws(() => buildCandidate(reviewed), /Runtime baseline must bind every runtime file and executable exactly once/);
+  assert.throws(() => buildCandidate(reviewed), /Runtime baseline must bind every runtime file and executable, other than the engine identity files, exactly once/);
   reviewed.policy.runtimeBaseline.files.push({ path: 'bin/helper', sha256: sha256(Buffer.from(reviewedBytes)) });
   assert.doesNotThrow(() => buildCandidate(bind(reviewed)));
 
@@ -199,26 +199,145 @@ test('binds the bytes and origins of an enrolled executable outside the runtime 
   assert.throws(() => buildCandidate(bind(reaching)), /literal runtime origins changed/);
 });
 
-test('stops changed engine identity even when runtime-file hashes have been refreshed', () => {
-  const engine = fixture().policy.runtimeBaseline.engine;
-  const input = fixture(files => {
-    files.find(file => file.name === 'scripts/VERSION').bytes = Buffer.from('0.1.19\n');
-    files.find(file => file.name === 'scripts/engine-checksums.txt').bytes = Buffer.from('0.1.19 impeccable-linux-x64 ' + 'e'.repeat(64) + '\n');
-  });
-  input.policy.runtimeBaseline.engine = engine;
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
-  assert.throws(() => buildCandidate(input), /Engine identity changed; investigate/);
+const setEngine = (files, versionFile, checksums) => {
+  files.find(entry => entry.name === 'scripts/VERSION').bytes = Buffer.from(versionFile);
+  files.find(entry => entry.name === 'scripts/engine-checksums.txt').bytes = Buffer.from(checksums);
+};
+const bumpEngine = files => setEngine(files, '0.1.55\n', `# Engine digests\n${engineManifest('0.1.55', '56789')}`);
+
+test('accepts a new engine version named by the signed archive with no policy change', () => {
+  const reviewed = fixture(undefined, [], { claude: false });
+  const bumped = fixture(bumpEngine, [], { claude: false });
+  // Each fixture signs with its own key; every other enrolled value is the same.
+  assert.deepEqual({ ...bumped.policy, publicKey: null }, { ...reviewed.policy, publicKey: null });
+  const { archive, candidate } = buildCandidate(bumped);
+  const manifest = bumped.policy.skillPrefix + 'scripts/engine-checksums.txt';
+  const expected = {
+    version: '0.1.55',
+    checksumManifestSha256: sha256(readZip(bumped.universal).find(entry => entry.name === manifest).bytes),
+    checksums: {
+      'impeccable-darwin-arm64': '5'.repeat(64),
+      'impeccable-darwin-x64': '6'.repeat(64),
+      'impeccable-linux-x64': '7'.repeat(64),
+      'impeccable-linux-arm64': '8'.repeat(64),
+      'impeccable-windows-x64.exe': '9'.repeat(64),
+    },
+  };
+  assert.deepEqual(candidate.observedEngine, expected);
+  const release = JSON.parse(readZip(archive).find(entry => entry.name === 'RELEASE.json').bytes);
+  assert.deepEqual(release.observedEngine, expected);
+  assert.equal(Object.hasOwn(release.capabilities, 'engine'), false, 'the engine identity is not an enrolled capability');
 });
 
-test('requires the exact enrolled engine checksum records', () => {
-  const input = fixture(files => {
-    files.find(file => file.name === 'scripts/engine-checksums.txt').bytes = Buffer.from('0.1.18 impeccable-linux-x64 ' + 'e'.repeat(64) + '\n');
-  });
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
-  assert.throws(() => verifyInputs(input), /Engine checksum records changed; investigate/);
+test('states in the candidate limits that the engine is upstream\'s and unreviewed', () => {
+  const engineLimits = input => buildCandidate(input).candidate.limits.filter(limit => limit.startsWith('The engine is upstream\'s.'));
+  assert.deepEqual(engineLimits(fixture(bumpEngine)), ['The engine is upstream\'s. The signed archive names version 0.1.55 and a checksum for each platform asset. The build checks that these records are well formed, name one version, and cover every required platform. The fork does not review the engine\'s behavior.']);
+  assert.match(engineLimits(fixture())[0], /version 0\.1\.18 /);
 });
 
-test('rejects incomplete runtime baseline and engine policy before creating output', t => {
+test('rejects malformed, duplicate, and disagreeing engine identity records', () => {
+  const good = engineManifest('0.1.18', '01234');
+  const otherVersion = /Engine checksum record does not name the version in scripts\/VERSION/;
+  const badRecord = /Malformed or duplicate engine checksum record/;
+  for (const [label, version, checksums, message] of [
+    ['checksums for another version', '0.1.19', good, otherVersion],
+    ['mixed versions', '0.1.18', good + engineRecord('0.1.19', 'e', 'impeccable-windows-arm64.exe'), otherVersion],
+    ['duplicate record', '0.1.18', good + good, badRecord],
+    ['conflicting duplicate', '0.1.18', good + engineRecord('0.1.18', 'e'), badRecord],
+    ['missing checksum', '0.1.18', '0.1.18 impeccable-linux-x64\n', badRecord],
+    ['short checksum', '0.1.18', '0.1.18 impeccable-linux-x64 dddd\n', badRecord],
+    ['extra field', '0.1.18', `${good.trim()} extra\n`, badRecord],
+    ['unknown asset', '0.1.18', engineRecord('0.1.18', 'd', '../impeccable'), badRecord],
+    ['no records', '0.1.18', '# Engine digests\n', /No engine checksum records/],
+    ['malformed version', 'latest', engineRecord('latest', 'd'), /Malformed engine version/],
+  ]) {
+    assert.throws(() => buildCandidate(fixture(files => setEngine(files, `${version}\n`, checksums))), message, label);
+  }
+});
+
+test('rejects stray whitespace in the engine identity files and accepts CRLF', () => {
+  const good = engineManifest('0.1.18', '01234');
+  const build = (versionFile, checksums) => buildCandidate(fixture(files => setEngine(files, versionFile, checksums)));
+  const badVersion = /Malformed engine version/;
+  for (const [label, versionFile, checksums, message] of [
+    ['leading blank line', '\n0.1.18\n', good, badVersion],
+    ['byte order mark', '\uFEFF0.1.18\n', good, badVersion],
+    ['trailing space', '0.1.18 \n', good, badVersion],
+    ['trailing no-break space', '0.1.18\u00A0\n', good, badVersion],
+    ['records separated by no-break spaces', '0.1.18\n', good.replaceAll(' ', '\u00A0'), /Malformed or duplicate engine checksum record/],
+  ]) {
+    assert.throws(() => build(versionFile, checksums), message, label);
+  }
+  const { version, checksums } = build('0.1.18\r\n', good.replaceAll('\n', '\r\n')).candidate.observedEngine;
+  assert.equal(version, '0.1.18');
+  assert.deepEqual(checksums, buildCandidate(fixture()).candidate.observedEngine.checksums);
+});
+
+test('requires a checksum for every supported platform', () => {
+  for (const dropped of engineAssets) {
+    const checksums = engineManifest('0.1.18', '0123', engineAssets.filter(asset => asset !== dropped));
+    assert.throws(() => buildCandidate(fixture(files => setEngine(files, '0.1.18\n', checksums))), { message: `Engine checksums lack a required platform asset: ${dropped}` });
+  }
+});
+
+test('admits an engine asset beyond the required platforms', () => {
+  const extra = 'impeccable-windows-arm64.exe';
+  const { candidate } = buildCandidate(fixture(files => setEngine(files, '0.1.18\n', engineManifest('0.1.18', '01234') + engineRecord('0.1.18', 'e', extra))));
+  assert.equal(candidate.observedEngine.checksums[extra], 'e'.repeat(64));
+});
+
+test('an engine bump does not admit a new literal origin in the engine files', () => {
+  assert.throws(() => buildCandidate(fixture(files => {
+    bumpEngine(files);
+    const manifest = files.find(entry => entry.name === 'scripts/engine-checksums.txt');
+    manifest.bytes = Buffer.concat([manifest.bytes, Buffer.from('# https://added-origin.example\n')]);
+  })), /literal runtime origins changed/);
+});
+
+test('an engine bump does not admit a changed launcher, agent, page script, or hook', () => {
+  const pageScript = 'scripts/live-browser.js';
+  const build = (change = () => {}) => {
+    const input = fixture(files => {
+      files.push(file(pageScript, 'export const page = 1;\n'));
+      change(files);
+    }, [], { claude: false });
+    input.policy.runtimeFiles = [...input.policy.runtimeFiles, pageScript];
+    return input;
+  };
+  const reviewed = build();
+  reviewed.policy.runtimeBaseline.files.push({ path: pageScript, sha256: sha256(Buffer.from('export const page = 1;\n')) });
+  const enroll = input => {
+    input.policy.runtimeBaseline = structuredClone(reviewed.policy.runtimeBaseline);
+    return rebind(input);
+  };
+  assert.doesNotThrow(() => buildCandidate(enroll(build(bumpEngine))));
+  for (const name of ['scripts/impeccable', 'scripts/impeccable.cmd', 'agents/impeccable_documenter.toml', pageScript]) {
+    const changed = enroll(build(files => {
+      bumpEngine(files);
+      const entry = files.find(candidate => candidate.name === name);
+      entry.bytes = Buffer.concat([entry.bytes, Buffer.from('\n')]);
+    }));
+    assert.throws(() => buildCandidate(changed), { message: `Runtime bytes changed; investigate before construction: ${name}` });
+  }
+  const hook = enroll(build(bumpEngine));
+  hook.policy.hooks.hooks.PostToolUse[0].hooks[0].timeout = 6;
+  assert.throws(() => buildCandidate(rebind(hook)), /Upstream hooks changed/);
+});
+
+test('rejects an older policy that still pins the engine', () => {
+  const engine = { version: '0.1.18', checksumManifestSha256: sha256(Buffer.from(engineRecord('0.1.18', 'd'))), checksums: { 'impeccable-linux-x64': 'd'.repeat(64) } };
+  for (const pin of [
+    baseline => { baseline.engine = engine; },
+    baseline => { baseline.files.push({ path: 'scripts/VERSION', sha256: sha256(Buffer.from('0.1.18\n')) }); },
+    baseline => { baseline.files.push({ path: 'scripts/engine-checksums.txt', sha256: engine.checksumManifestSha256 }); },
+  ]) {
+    const input = fixture();
+    pin(input.policy.runtimeBaseline);
+    assert.throws(() => buildCandidate(rebind(input)), /Runtime baseline must not pin the engine; remove runtimeBaseline\.engine/);
+  }
+});
+
+test('rejects an incomplete runtime baseline before creating output', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'impeccable-runtime-policy-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const output = path.join(root, 'candidate');
@@ -229,11 +348,6 @@ test('rejects incomplete runtime baseline and engine policy before creating outp
     baseline => { baseline.files[0].sha256 = ['f'.repeat(64)]; },
     baseline => { delete baseline.capabilities.hookExecution; },
     baseline => { baseline.capabilities.networkDestinations = ' '; },
-    baseline => { delete baseline.engine; },
-    baseline => { baseline.engine.version = 'unknown'; },
-    baseline => { delete baseline.engine.checksumManifestSha256; },
-    baseline => { baseline.engine.checksums = {}; },
-    baseline => { baseline.engine.checksums['impeccable-linux-x64'] = ['d'.repeat(64)]; },
   ];
   for (const mutate of invalid) {
     const input = fixture();
