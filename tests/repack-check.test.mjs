@@ -37,6 +37,7 @@ test('check runs the build checks without a reservation and fails wherever build
   assert.deepEqual(check.pluginTree, buildCandidate(input).candidate.claude.pluginTree);
   assert.deepEqual(check.upstream, { version: '4.8.0', tag: 'skill-v4.8.0', commit: input.pin.commit });
   assert.equal(check.policySha256, buildCandidate(input).candidate.policySha256);
+  assert.deepEqual(check.observedEngine, buildCandidate(input).candidate.observedEngine);
   assert.equal(checkEnrollment({ ...input, reservation: undefined, version: undefined }).inputsSha256, check.inputsSha256);
 
   for (const [name, change] of Object.entries(cases)) {
@@ -94,6 +95,7 @@ test('CLI check makes no reservation, writes no candidate, and fails where build
   const { outcome, check } = JSON.parse(checked.stdout);
   assert.equal(outcome, 'checked');
   assert.equal(check.inputsSha256, input.reservation.binding.inputsSha256);
+  assert.deepEqual(check.observedEngine, buildCandidate(input).candidate.observedEngine);
   assert.deepEqual(snapshot(root), before, 'check writes nothing');
 
   put('source/plugin/hooks/hooks.json', '{}\n');

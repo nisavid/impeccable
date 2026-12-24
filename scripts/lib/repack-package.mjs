@@ -94,24 +94,30 @@ function transformHooks(hooks, projectSkillPath) {
 const ENGINE_VERSION_FILE = 'scripts/VERSION';
 const ENGINE_CHECKSUMS_FILE = 'scripts/engine-checksums.txt';
 const ENGINE_IDENTITY_FILES = [ENGINE_VERSION_FILE, ENGINE_CHECKSUMS_FILE];
+// Together these cover every platform the launchers support: Windows on ARM
+// falls back to the x64 asset. A manifest may list more.
+const REQUIRED_ENGINE_ASSETS = ['impeccable-darwin-arm64', 'impeccable-darwin-x64', 'impeccable-linux-x64', 'impeccable-linux-arm64', 'impeccable-windows-x64.exe'];
 
 // Derives the engine identity from the verified archive's own files, which must
-// be well formed and name one version throughout. The result is an observation.
+// be well formed and name one version throughout. VERSION may end in one line
+// ending, and records use only spaces and tabs. The result is an observation.
 function readEngineIdentity(files) {
-  const version = checkedFile(files, ENGINE_VERSION_FILE).bytes.toString('utf8').trim();
+  const version = checkedFile(files, ENGINE_VERSION_FILE).bytes.toString('utf8').replace(/\r?\n$/, '');
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) fail(`Malformed engine version: ${ENGINE_VERSION_FILE}`);
   const manifest = checkedFile(files, ENGINE_CHECKSUMS_FILE).bytes;
-  const rows = manifest.toString('utf8').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  const rows = manifest.toString('utf8').split('\n').map(line => line.replace(/^[ \t\r]+|[ \t\r]+$/g, '')).filter(line => line && !line.startsWith('#'));
   if (!rows.length) fail(`No engine checksum records: ${ENGINE_CHECKSUMS_FILE}`);
   const checksums = {};
   for (const row of rows) {
-    const [rowVersion, asset, checksum, extra] = row.split(/\s+/);
+    const [rowVersion, asset, checksum, extra] = row.split(/[ \t]+/);
     if (extra !== undefined || !/^impeccable-[a-z0-9-]+(?:\.exe)?$/.test(asset) || !/^[0-9a-f]{64}$/.test(checksum) || Object.hasOwn(checksums, asset)) {
       fail('Malformed or duplicate engine checksum record.');
     }
     if (rowVersion !== version) fail(`Engine checksum record does not name the version in ${ENGINE_VERSION_FILE}: ${asset}`);
     checksums[asset] = checksum;
   }
+  const missing = REQUIRED_ENGINE_ASSETS.filter(asset => !Object.hasOwn(checksums, asset));
+  if (missing.length) fail(`Engine checksums lack a required platform asset: ${missing.join(', ')}`);
   return { version, checksumManifestSha256: hash(manifest), checksums };
 }
 
@@ -171,7 +177,7 @@ export function checkEnrollment(input) {
   return {
     schema: 1, upstream: { version: pin.version, tag: pin.tag, commit: pin.commit }, procedureRevision,
     inputsSha256: hash(jsonBytes({ pin, policy })), policySha256: result.candidate.policySha256,
-    claude: Boolean(result.claude), ...(result.claude && { pluginTree: result.candidate.claude.pluginTree }), checks: result.candidate.checks,
+    claude: Boolean(result.claude), ...(result.claude && { pluginTree: result.candidate.claude.pluginTree }), observedEngine: result.candidate.observedEngine, checks: result.candidate.checks,
   };
 }
 
@@ -213,7 +219,7 @@ function assembleCandidate(input) {
   });
   const bytes = writeZip(payload);
   const catalog = { name: 'impeccable', interface: { displayName: 'Impeccable' }, plugins: [{ name: 'impeccable', source: { source: 'local', path: './plugins/impeccable' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Creativity' }] };
-  const candidate = { schema: 1, version, tag: `repack-v${version}`, qualification: 'required', upstream: pin, procedureRevision, reservationSha256, policySha256: provenance.policySha256, observedEngine, archive: { name: `impeccable-${version}.zip`, size: bytes.length, sha256: hash(bytes) }, inventory: inventory(payload), marketplaceCatalogSha256: hash(jsonBytes(catalog)), checks: { signature, payloadFidelity: true, archiveStructure: true }, limits: ['The caller verifies the executing procedure revision. The repacker compares the supplied revision with the reservation.', 'Source supplemental hashes identify inputs but do not independently authenticate their publisher.', 'Runtime-origin inventory recognizes literal http(s) origins only; dynamic behavior requires reviewed enrollment and runtime qualification.', 'Relative-link validation checks inline angle-bracket destinations and bare destinations with balanced parentheses. It allows surrounding whitespace and optional quoted titles and skips code spans and line-leading fences. Client discovery, hook delivery, engine execution, and synchronization require separate observations.', `The engine is upstream's. Its identity, version ${observedEngine.version} and one checksum per platform, is checked against the signed archive; the fork does not review its behavior.`] };
+  const candidate = { schema: 1, version, tag: `repack-v${version}`, qualification: 'required', upstream: pin, procedureRevision, reservationSha256, policySha256: provenance.policySha256, observedEngine, archive: { name: `impeccable-${version}.zip`, size: bytes.length, sha256: hash(bytes) }, inventory: inventory(payload), marketplaceCatalogSha256: hash(jsonBytes(catalog)), checks: { signature, payloadFidelity: true, archiveStructure: true }, limits: ['The caller verifies the executing procedure revision. The repacker compares the supplied revision with the reservation.', 'Source supplemental hashes identify inputs but do not independently authenticate their publisher.', 'Runtime-origin inventory recognizes literal http(s) origins only; dynamic behavior requires reviewed enrollment and runtime qualification.', 'Relative-link validation checks inline angle-bracket destinations and bare destinations with balanced parentheses. It allows surrounding whitespace and optional quoted titles and skips code spans and line-leading fences. Client discovery, hook delivery, engine execution, and synchronization require separate observations.', `The engine is upstream's. Its identity, version ${observedEngine.version} and the platform checksums it lists, is checked against the signed archive; the fork does not review its behavior.`] };
   if (claude) {
     candidate.claude = claude.record;
     candidate.limits.push('The Claude tree equals the pinned upstream plugin inventory; files that differ from the signed archive come from the source commit, whose hashes identify inputs and do not authenticate their publisher. Client loading, hook delivery, and the local commit require separate observations.');

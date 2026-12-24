@@ -13,6 +13,12 @@ export const json = value => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 export const literalOrigins = bytes => [...new Set([...bytes.toString('utf8').matchAll(/https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?/g)].map(match => match[0]))].sort();
 export const file = (name, content, mode = 0o644) => ({ name, bytes: Buffer.isBuffer(content) ? content : Buffer.from(content), mode });
 
+// The platform assets the build requires, restated here so that a change to the
+// builder's list fails a test. Each asset gets its own repeated digit.
+export const engineAssets = ['impeccable-darwin-arm64', 'impeccable-darwin-x64', 'impeccable-linux-x64', 'impeccable-linux-arm64', 'impeccable-windows-x64.exe'];
+export const engineRecord = (version, digit, asset = 'impeccable-linux-x64') => `${version} ${asset} ${digit.repeat(64)}\n`;
+export const engineManifest = (version, digits, assets = engineAssets) => assets.map((asset, index) => engineRecord(version, digits[index], asset)).join('');
+
 // Mirrors the shape of upstream's Claude project hooks and plugin hooks: the
 // project form roots at CLAUDE_PROJECT_DIR, the plugin form at CLAUDE_PLUGIN_ROOT
 // with the sh guard, the VS Code `windows` sibling, and an `env` field.
@@ -38,7 +44,7 @@ export const claudePluginAgent = '---\nname: impeccable-documenter\n---\nRun `"$
 
 export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = true, changeClaude = () => {} } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const skills = [file('SKILL.md', '---\nname: impeccable\nversion: 4.8.0\n---\nRead [guide](reference/guide.md).\n'), file('reference/guide.md', 'Guide\n'), file('scripts/impeccable', '#!/bin/sh\nprintf "fixture engine\\n"\n', 0o755), file('scripts/impeccable.cmd', '@echo off\r\n'), file('scripts/VERSION', '0.1.18\n'), file('scripts/engine-checksums.txt', '0.1.18 impeccable-linux-x64 ' + 'd'.repeat(64) + '\n'), file('agents/impeccable_documenter.toml', 'name = "impeccable_documenter"\n')];
+  const skills = [file('SKILL.md', '---\nname: impeccable\nversion: 4.8.0\n---\nRead [guide](reference/guide.md).\n'), file('reference/guide.md', 'Guide\n'), file('scripts/impeccable', '#!/bin/sh\nprintf "fixture engine\\n"\n', 0o755), file('scripts/impeccable.cmd', '@echo off\r\n'), file('scripts/VERSION', '0.1.18\n'), file('scripts/engine-checksums.txt', engineManifest('0.1.18', '01234')), file('agents/impeccable_documenter.toml', 'name = "impeccable_documenter"\n')];
   const windows = 'cmd /c if exist ".codex\\skills\\impeccable\\scripts\\impeccable.cmd" ".codex\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
   const nativeWindows = 'cmd /c if exist "${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd" "${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
   const launcher = '".codex/skills/impeccable/scripts/impeccable"';

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ENGINE_MISSING_MESSAGE, findEngineBinary } from './lib/engine-bin.mjs';
-import { fixture, file, json, literalOrigins, rebind, repin, source, stageSources } from './lib/repack-fixture.mjs';
+import { engineAssets, engineManifest, engineRecord, fixture, file, json, literalOrigins, rebind, repin, source, stageSources } from './lib/repack-fixture.mjs';
 
 test('builds byte-identical portable and marketplace payloads preserving upstream files and hooks', () => {
   const input = fixture();
@@ -199,12 +199,11 @@ test('binds the bytes and origins of an enrolled executable outside the runtime 
   assert.throws(() => buildCandidate(bind(reaching)), /literal runtime origins changed/);
 });
 
-const engineRecord = (version, digit, asset = 'impeccable-linux-x64') => `${version} ${asset} ${digit.repeat(64)}\n`;
-const setEngine = (files, version, checksums) => {
-  files.find(entry => entry.name === 'scripts/VERSION').bytes = Buffer.from(`${version}\n`);
+const setEngine = (files, versionFile, checksums) => {
+  files.find(entry => entry.name === 'scripts/VERSION').bytes = Buffer.from(versionFile);
   files.find(entry => entry.name === 'scripts/engine-checksums.txt').bytes = Buffer.from(checksums);
 };
-const bumpEngine = files => setEngine(files, '0.1.55', `# Engine digests\n${engineRecord('0.1.55', 'e')}${engineRecord('0.1.55', 'f', 'impeccable-windows-x64.exe')}`);
+const bumpEngine = files => setEngine(files, '0.1.55\n', `# Engine digests\n${engineManifest('0.1.55', '56789')}`);
 
 test('accepts a new engine version named by the signed archive with no policy change', () => {
   const reviewed = fixture(undefined, [], { claude: false });
@@ -216,7 +215,13 @@ test('accepts a new engine version named by the signed archive with no policy ch
   const expected = {
     version: '0.1.55',
     checksumManifestSha256: sha256(readZip(bumped.universal).find(entry => entry.name === manifest).bytes),
-    checksums: { 'impeccable-linux-x64': 'e'.repeat(64), 'impeccable-windows-x64.exe': 'f'.repeat(64) },
+    checksums: {
+      'impeccable-darwin-arm64': '5'.repeat(64),
+      'impeccable-darwin-x64': '6'.repeat(64),
+      'impeccable-linux-x64': '7'.repeat(64),
+      'impeccable-linux-arm64': '8'.repeat(64),
+      'impeccable-windows-x64.exe': '9'.repeat(64),
+    },
   };
   assert.deepEqual(candidate.observedEngine, expected);
   const release = JSON.parse(readZip(archive).find(entry => entry.name === 'RELEASE.json').bytes);
@@ -226,17 +231,17 @@ test('accepts a new engine version named by the signed archive with no policy ch
 
 test('states in the candidate limits that the engine is upstream\'s and unreviewed', () => {
   const engineLimits = input => buildCandidate(input).candidate.limits.filter(limit => limit.startsWith('The engine is upstream\'s.'));
-  assert.deepEqual(engineLimits(fixture(bumpEngine)), ['The engine is upstream\'s. Its identity, version 0.1.55 and one checksum per platform, is checked against the signed archive; the fork does not review its behavior.']);
+  assert.deepEqual(engineLimits(fixture(bumpEngine)), ['The engine is upstream\'s. Its identity, version 0.1.55 and the platform checksums it lists, is checked against the signed archive; the fork does not review its behavior.']);
   assert.match(engineLimits(fixture())[0], /version 0\.1\.18 /);
 });
 
 test('rejects malformed, duplicate, and disagreeing engine identity records', () => {
-  const good = engineRecord('0.1.18', 'd');
+  const good = engineManifest('0.1.18', '01234');
   const otherVersion = /Engine checksum record does not name the version in scripts\/VERSION/;
   const badRecord = /Malformed or duplicate engine checksum record/;
   for (const [label, version, checksums, message] of [
     ['checksums for another version', '0.1.19', good, otherVersion],
-    ['mixed versions', '0.1.18', good + engineRecord('0.1.19', 'e', 'impeccable-darwin-x64'), otherVersion],
+    ['mixed versions', '0.1.18', good + engineRecord('0.1.19', 'e', 'impeccable-windows-arm64.exe'), otherVersion],
     ['duplicate record', '0.1.18', good + good, badRecord],
     ['conflicting duplicate', '0.1.18', good + engineRecord('0.1.18', 'e'), badRecord],
     ['missing checksum', '0.1.18', '0.1.18 impeccable-linux-x64\n', badRecord],
@@ -246,8 +251,47 @@ test('rejects malformed, duplicate, and disagreeing engine identity records', ()
     ['no records', '0.1.18', '# Engine digests\n', /No engine checksum records/],
     ['malformed version', 'latest', engineRecord('latest', 'd'), /Malformed engine version/],
   ]) {
-    assert.throws(() => buildCandidate(fixture(files => setEngine(files, version, checksums))), message, label);
+    assert.throws(() => buildCandidate(fixture(files => setEngine(files, `${version}\n`, checksums))), message, label);
   }
+});
+
+test('rejects stray whitespace in the engine identity files and accepts CRLF', () => {
+  const good = engineManifest('0.1.18', '01234');
+  const build = (versionFile, checksums) => buildCandidate(fixture(files => setEngine(files, versionFile, checksums)));
+  const badVersion = /Malformed engine version/;
+  for (const [label, versionFile, checksums, message] of [
+    ['leading blank line', '\n0.1.18\n', good, badVersion],
+    ['byte order mark', '\uFEFF0.1.18\n', good, badVersion],
+    ['trailing space', '0.1.18 \n', good, badVersion],
+    ['trailing no-break space', '0.1.18\u00A0\n', good, badVersion],
+    ['records separated by no-break spaces', '0.1.18\n', good.replaceAll(' ', '\u00A0'), /Malformed or duplicate engine checksum record/],
+  ]) {
+    assert.throws(() => build(versionFile, checksums), message, label);
+  }
+  const { version, checksums } = build('0.1.18\r\n', good.replaceAll('\n', '\r\n')).candidate.observedEngine;
+  assert.equal(version, '0.1.18');
+  assert.deepEqual(checksums, buildCandidate(fixture()).candidate.observedEngine.checksums);
+});
+
+test('requires a checksum for every supported platform', () => {
+  for (const dropped of engineAssets) {
+    const checksums = engineManifest('0.1.18', '0123', engineAssets.filter(asset => asset !== dropped));
+    assert.throws(() => buildCandidate(fixture(files => setEngine(files, '0.1.18\n', checksums))), { message: `Engine checksums lack a required platform asset: ${dropped}` });
+  }
+});
+
+test('admits an engine asset beyond the required platforms', () => {
+  const extra = 'impeccable-windows-arm64.exe';
+  const { candidate } = buildCandidate(fixture(files => setEngine(files, '0.1.18\n', engineManifest('0.1.18', '01234') + engineRecord('0.1.18', 'e', extra))));
+  assert.equal(candidate.observedEngine.checksums[extra], 'e'.repeat(64));
+});
+
+test('an engine bump does not admit a new literal origin in the engine files', () => {
+  assert.throws(() => buildCandidate(fixture(files => {
+    bumpEngine(files);
+    const manifest = files.find(entry => entry.name === 'scripts/engine-checksums.txt');
+    manifest.bytes = Buffer.concat([manifest.bytes, Buffer.from('# https://added-origin.example\n')]);
+  })), /literal runtime origins changed/);
 });
 
 test('an engine bump does not admit a changed launcher, agent, page script, or hook', () => {
