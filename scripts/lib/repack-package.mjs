@@ -150,9 +150,10 @@ function validateSkill(skill, policy) {
   same(executables, [...policy.executableFiles].sort(), 'Upstream executable inventory changed; review capabilities.');
   const runtime = skill.filter(file => isRuntimeFile(file.name));
   same(runtime.map(file => file.name).sort(), [...policy.runtimeFiles].sort(), 'Upstream runtime-file inventory changed; review capabilities.');
-  // The origin scan and content baseline cover runtime files plus every
-  // executable, so an enrolled executable outside the runtime paths cannot
-  // change bytes unnoticed. The runtimeFiles inventory itself is unchanged.
+  // The origin scan covers runtime files plus every executable, and the
+  // content baseline covers the same files except the engine identity files,
+  // so an enrolled executable outside the runtime paths cannot change bytes
+  // unnoticed. The runtimeFiles inventory itself is unchanged.
   const gated = skill.filter(file => isRuntimeFile(file.name) || file.mode & 0o111);
   const origins = [...new Set(gated.flatMap(file => [...file.bytes.toString('utf8').matchAll(/https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?/g)].map(match => match[0])))].sort();
   same(origins, [...policy.runtimeOrigins].sort(), 'Upstream literal runtime origins changed; review capabilities.');
