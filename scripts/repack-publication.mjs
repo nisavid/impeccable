@@ -50,8 +50,9 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   const act = operation === 'check' ? evidence?.operation : operation;
   const observed = pin(req.exposurePacket);
   validateCustody(evidence, scope, observed, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act);
-  // Every act, and the boundary around each write, refuses expired evidence.
-  // `check` reports the expiry instead, so it can audit retained evidence.
+  // An act refuses expired evidence here, each time it confirms the boundary,
+  // and just before it starts each write. `check` reports the expiry instead,
+  // so it can audit retained evidence.
   const expiresAt = operation === 'check' ? evidenceExpiry(observed, evidence) : requireFreshEvidence(observed, evidence);
   const bytes = readBounded(req.asset, 256 * 1024 * 1024);
   if (!/^[a-f0-9]{64}$/.test(req.assetSha256) || createHash('sha256').update(bytes).digest('hex') !== req.assetSha256) throw Error('asset digest mismatch');
@@ -63,8 +64,17 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   // The tag transport and the marketplace preflight isolate the objects
   // themselves; draft has no later isolation, so it runs check's here.
   if (needsObjects && (operation === 'check' || act === 'draft')) withIsolatedObjects({ objectDirectory: boundRequest.objectDirectory, commit: req.commit, expectedObjects: boundRequest.expectedObjects }, () => {});
-  if (operation === 'check') return { outcome: 'checked', operation: act, requestSha256, evidenceExpiresAt: new Date(expiresAt).toISOString().replace('.000Z', 'Z'), evidenceFresh: Date.now() <= expiresAt };
-  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); const confirmed = validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); requireFreshEvidence(packet, custody); return confirmed; }, qualification: () => { const current = pin(req.qualification); if (!qualifies(current)) throw Error('qualification evidence unavailable'); return current; } });
+  if (operation === 'check') {
+    // The expiry above proved every timestamp readable, so the acts' own
+    // predicate can refuse only for age here.
+    let evidenceFresh = true;
+    try { requireFreshEvidence(observed, evidence); } catch { evidenceFresh = false; }
+    return { outcome: 'checked', operation: act, requestSha256, evidenceExpiresAt: new Date(expiresAt).toISOString().replace('.000Z', 'Z'), evidenceFresh };
+  }
+  // Reads can outlast the last boundary confirmation, so the adapter calls this
+  // after its provider check, as the last step before it starts a write.
+  const confirmFresh = () => { requireFreshEvidence(pin(req.exposurePacket), pin(req.boundary)); };
+  const adapter = adapterFactory({ repository: req.repository, remote: req.remote, request: boundRequest, confirmFresh, boundary: () => { const custody = pin(req.boundary); const currentScope = pin(req.exposureScope); const packet = pin(req.exposurePacket); validateInventory(); const confirmed = validateCustody(custody, currentScope, packet, { scopeSha256: req.exposureScope.sha256, packetSha256: req.exposurePacket.sha256 }, req.candidate, act); requireFreshEvidence(packet, custody); return confirmed; }, qualification: () => { const current = pin(req.qualification); if (!qualifies(current)) throw Error('qualification evidence unavailable'); return current; } });
   const result = await dispatchFirstRelease({ operation: act, request: boundRequest, bytes, adapter });
   return result;
 }

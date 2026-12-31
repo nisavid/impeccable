@@ -103,23 +103,29 @@ esac
 
 // gh api's documented request rules: -f sends a string, -F converts true,
 // false, null and integers to JSON, and any field turns the default GET into
-// POST unless --method or -X overrides it. The fake gh and the tests' write
-// log both use this one parser; its source is embedded in the fake.
+// POST unless --method or -X overrides it, as a request body from --input
+// does. The fake gh and the tests' write log both use this one parser; its
+// source is embedded in the fake. gh also accepts joined spellings such as
+// --method=PATCH, -XPATCH and --field=k=v. This parser refuses every argument
+// it does not read, so no write can pass as a GET.
 function ghRequest(a) {
-  const fields = {}; let method = null;
+  const fields = {}; let method = null, input = false;
   for (let i = 2; i < a.length; i++) {
     const f = a[i];
     if (f === '--method' || f === '-X') { method = a[++i]; continue; }
-    if (f === '-H' || f === '--input') { i++; continue; }
+    if (f === '-H') { i++; continue; }
+    if (f === '--input') { input = true; i++; continue; }
     if (['-f', '--raw-field', '-F', '--field'].includes(f)) {
       const kv = a[++i], k = kv.slice(0, kv.indexOf('=')), v = kv.slice(kv.indexOf('=') + 1);
       if (f === '-F' || f === '--field') {
         if (v.startsWith('@')) throw Error('fixture does not read field files');
         fields[k] = v === 'true' ? true : v === 'false' ? false : v === 'null' ? null : /^-?\d+$/.test(v) ? Number(v) : v;
       } else fields[k] = v;
+      continue;
     }
+    throw Error('fixture does not read the argument ' + f);
   }
-  return { fields, method: method || (Object.keys(fields).length ? 'POST' : 'GET') };
+  return { fields, method: method || (input || Object.keys(fields).length ? 'POST' : 'GET') };
 }
 const method = args => ghRequest(args).method;
 
@@ -188,13 +194,54 @@ else process.exit(7);
 }
 
 const releaseRequest = { candidate: 'fixture', tag: 'repack-v4.10.0', commit: 'a'.repeat(40), assetName: 'asset.zip' };
-const providerAdapter = (gh, extra = {}) => githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, environment: { PATH: '/usr/bin:/bin' }, verifyProvider: () => {}, request: releaseRequest, tagPush: () => assert.fail('no tag push expected'), ...extra });
+const providerAdapter = (gh, extra = {}) => githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, environment: { PATH: '/usr/bin:/bin' }, verifyProvider: () => {}, confirmFresh: () => {}, request: releaseRequest, tagPush: () => assert.fail('no tag push expected'), ...extra });
 const dispatch = (operation, adapter, bytes) => import('../scripts/lib/repack-first-release-dispatch.mjs').then(({ dispatchFirstRelease }) => dispatchFirstRelease({ operation, request: releaseRequest, bytes, adapter }));
 
 function draftRun(dir, gh, settled) {
   const adapter = providerAdapter(gh, { boundary: () => ({ candidate: 'fixture', custody: 'held', inventory: 'complete', attemptSettled: settled() }) });
   return dispatch('draft', adapter, Buffer.from('fixture bytes'));
 }
+
+test('the fixture gh refuses joined method and field spellings and reads a bare --input as POST', () => {
+  const dir = mkdtempSync(join(process.cwd(), '.fixture-provider-'));
+  try {
+    const { gh, state } = releaseProvider(dir, { releases: [draftRow()] });
+    const path = 'repos/nisavid/impeccable/releases/123';
+    for (const args of [['--method=DELETE'], ['-XDELETE'], ['--method', 'PATCH', '--field=draft=false'], ['--method', 'PATCH', '--raw-field=name=other'], ['--method', 'PATCH', '-Fdraft=false']]) {
+      const request = ['api', path, ...args];
+      assert.throws(() => method(request), /fixture does not read the argument/, args.join(' '));
+      assert.throws(() => execFileSync(gh, request, { encoding: 'utf8', stdio: 'pipe' }), error => /fixture does not read the argument/.test(error.stderr), args.join(' '));
+    }
+    assert.deepEqual(state(), [draftRow()]);
+    assert.equal(method(['api', path, '--input', 'body.json']), 'POST');
+    assert.equal(method(['api', path, '--method', 'PATCH', '--input', 'body.json']), 'PATCH');
+    assert.equal(method(['api', path, '-H', 'Accept: application/json']), 'GET');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('every write confirms freshness after the provider check, and a refusal sends nothing', async () => {
+  const target = '0f1e2d3c4b5a69788796a5b4c3d2e1f00a1b2c3d';
+  for (const [name, write] of [
+    ['createDraft', adapter => adapter.createDraft()],
+    ['uploadAsset', adapter => adapter.uploadAsset(123, Buffer.from('candidate'))],
+    ['publishRelease', adapter => adapter.publishRelease(123)],
+    ['advanceMarketplace', adapter => adapter.advanceMarketplace(null, target)],
+    ['createTag', adapter => adapter.createTag(target)],
+  ]) {
+    const dir = mkdtempSync(join(process.cwd(), '.fixture-fresh-'));
+    try {
+      const { gh, state, refState, assetState } = releaseProvider(dir, { releases: [draftRow()] }), events = [];
+      const unchanged = () => { assert.deepEqual([state(), refState(), assetState()], [[draftRow()], {}, {}], name); };
+      const options = { verifyProvider: () => { events.push('provider'); }, tagPush: ({ confirmFresh }) => { events.push('provider'); confirmFresh(); events.push('push'); } };
+      await assert.rejects(write(providerAdapter(gh, { ...options, confirmFresh: () => { events.push('fresh'); throw Error('observation evidence expired'); } })), error => error.message === 'observation evidence expired', name);
+      assert.deepEqual(events, ['provider', 'fresh'], name);
+      unchanged();
+      // An adapter built without the check refuses the write too.
+      await assert.rejects(write(providerAdapter(gh, { ...options, confirmFresh: undefined })), /evidence freshness check unavailable/, name);
+      unchanged();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
 
 test('draft creates one release found through the list, and a settled rerun writes nothing', async () => {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-provider-'));
@@ -459,7 +506,7 @@ test('an upload bound to a deleted release ID never targets the replacement', as
   try {
     const gh = join(dir, 'gh.cjs'), log = join(dir, 'calls');
     writeFileSync(gh, `#!${process.execPath}\nconst fs=require('fs'); fs.appendFileSync(${JSON.stringify(log)},process.argv.slice(2).join(' ')+'\\n'); process.exit(1);\n`, { mode: 0o755 });
-    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, verifyProvider: () => {}, confirmFresh: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
     await assert.rejects(adapter.uploadAsset(123, Buffer.from('candidate')), /outcome unknown/);
     const output = (await import('node:fs')).readFileSync(log, 'utf8');
     assert.match(output, /releases\/123\/assets\?/); assert.doesNotMatch(output, /releases\/124\/assets\?/);
@@ -490,7 +537,7 @@ test('a timed-out mutation is an unknown outcome', async () => {
     const gh = join(dir, 'gh.cjs'), marker = join(dir, 'started');
     // The fake starts well inside the deadline and outlives it many times over.
     writeFileSync(gh, `#!/bin/sh\n: > '${marker}'\nexec sleep 60\n`, { mode: 0o755 });
-    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 3000, verifyProvider: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, timeoutMs: 3000, verifyProvider: () => {}, confirmFresh: () => {}, request: { tag: 'repack-v4.10.0', assetName: 'asset.zip' } });
     await assert.rejects(adapter.createDraft(), /outcome unknown/);
     assert.ok(existsSync(marker));
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -517,11 +564,8 @@ test('marketplace preflight rejects wrong Claude catalog identity, version, or s
 });
 
 test('marketplace preflight requires a tree at the plugin path and a blob at the catalog path', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'repack-object-types-'));
-  const fake = mkdtempSync(join(process.cwd(), '.fixture-types-gh-'));
+  const root = mkdtempSync(join(tmpdir(), 'repack-object-types-')); const fixture = silentGh();
   try {
-    // The preflight runs no gh command; the fixture only satisfies the adapter's executable binding.
-    const gh = join(fake, 'gh.cjs'); writeFileSync(gh, '#!/bin/sh\nexit 7\n', { mode: 0o755 });
     execFileSync('git', ['init', '-q', root]);
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
     const catalog = JSON.stringify({ name: 'nisavid-impeccable', plugins: [{ name: 'impeccable', version: '4.10.0', source: './plugins/impeccable' }] });
@@ -531,7 +575,7 @@ test('marketplace preflight requires a tree at the plugin path and a blob at the
       git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', label);
       const commit = git('rev-parse', 'HEAD');
       const request = { objectDirectory: join(root, '.git/objects'), expectedObjects: git('rev-list', '--objects', '--no-object-names', commit).split('\n'), tag: 'repack-v4.10.0', assetName: 'asset.zip', catalogBlob: git('rev-parse', `${commit}:.claude-plugin/marketplace.json`), pluginTree: git('rev-parse', `${commit}:plugins/impeccable`) };
-      return { commit, adapter: githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: gh, request }) };
+      return { commit, adapter: githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request }) };
     };
     const valid = commitTree('valid', { '.claude-plugin/marketplace.json': catalog, 'plugins/impeccable/plugin.json': '{}' });
     assert.equal(await valid.adapter.verifyMarketplaceCandidate(valid.commit), true, 'a tree at the plugin path');
@@ -539,7 +583,7 @@ test('marketplace preflight requires a tree at the plugin path and a blob at the
     assert.equal(await blob.adapter.verifyMarketplaceCandidate(blob.commit), false, 'a blob at the plugin path');
     const tree = commitTree('catalog tree', { '.claude-plugin/marketplace.json/catalog': catalog, 'plugins/impeccable/plugin.json': '{}' });
     assert.equal(await tree.adapter.verifyMarketplaceCandidate(tree.commit), false, 'a tree at the catalog path');
-  } finally { rmSync(root, { recursive: true, force: true }); rmSync(fake, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); fixture.remove(); }
 });
 
 // Retention of the last qualified release: a candidate that fails, is
