@@ -9,8 +9,9 @@ import { readFileSync } from 'node:fs';
 const read = name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
 const workflow = read('fork-repack-tests.yml').replace(/\r\n/g, '\n');
 
-// Every line that is neither blank nor a comment.
-const live = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
+// Every line that is neither blank nor a comment. A `#` line holding an
+// expression counts: in a script, GitHub expands it before bash reads the line.
+const live = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim() && (!line.trim().startsWith('#') || line.includes('${{')));
 
 // A pattern stands for a pinned action, which Dependabot moves.
 const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40} # v\\d+\\.\\d+\\.\\d+$`);
@@ -63,17 +64,24 @@ const expected = [
 ];
 
 function assertAsExpected(text) {
+  // A bare CR, NEL, or line separator breaks a line for YAML and not for the
+  // split in live(), and a no-break space trims here and not in bash. Each can
+  // hide code in what looks like a comment.
+  assert.doesNotMatch(text.replace(/\r\n/g, '\n'), /[^\n\x20-\x7e]/);
   const lines = live(text);
   expected.forEach((line, index) => (line instanceof RegExp ? assert.match : assert.equal)(lines[index] ?? '', line));
   assert.deepEqual(lines.slice(expected.length), [], 'the workflow has more lines');
 }
 
-test('is the expected workflow, with LF or CRLF endings and any action pin', () => {
+test('is the expected workflow, with LF or CRLF endings, a script comment, or any action pin', () => {
   assertAsExpected(workflow);
   assertAsExpected(workflow.replaceAll('\n', '\r\n'));
   const bumped = workflow.replace(/(actions\/[a-z-]+)@[a-f0-9]{40} # v[\d.]+/g, `$1@${'0'.repeat(40)} # v99.0.0`);
   assert.notEqual(bumped, workflow);
   assertAsExpected(bumped);
+  const commented = workflow.replace('        run: |\n', '        run: |\n          # Every needed job, by result.\n');
+  assert.notEqual(commented, workflow);
+  assertAsExpected(commented);
 });
 
 test('refuses a change that could skip, redirect, or forgive a step', () => {
@@ -99,6 +107,9 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'env on the suite job': [['  repack-tests:\n', '  repack-tests:\n    env:\n      NODE_OPTIONS: --test-only\n']],
     'env on the workflow': [['jobs:\n', 'env:\n  NODE_OPTIONS: --test-only\njobs:\n']],
     'early exit in the gate': [['        run: |\n', '        run: |\n          [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0\n']],
+    'if hidden behind a bare CR': [[gateStep, `${gateStep}        # x\r        if: false\n`]],
+    'exit hidden behind a no-break space': [['        run: |\n', '        run: |\n          \\u00a0# x || exit 0\n']],
+    'expression in a script comment': [['        run: |\n', '        run: |\n          # ${{ github.head_ref }}\n']],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
     'checkout after the suite step': [[checkout, ''], [run, `${run}\n${checkout}`]],
