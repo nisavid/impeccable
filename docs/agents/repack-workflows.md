@@ -8,6 +8,9 @@ enrollment covers that release, it builds and validates a repack candidate.
 commented out, and its publish job stops with an error before any write. See
 [Turn it on](#turn-it-on) for what each step still needs.
 
+**Even with every step there done, upstream releases will not flow through
+unattended.** Each one waits for [its own reviewed enrollment](#enrollment).
+
 ## What a run does
 
 1. The `verify` job, with read-only access, lists every upstream release and
@@ -35,7 +38,8 @@ commented out, and its publish job stops with an error before any write. See
 | `failed` | red | A check failed or an input changed. It says nothing about freshness. |
 
 No outcome changes the last qualified publication. Only `no-change` shows that
-the fork is up to date.
+the fork is up to date. A held run finishes green, so someone has to look at the
+runs to notice one.
 
 The job summary and log hold one JSON record: start and completion times,
 selected inputs, procedure revision, outcome, last qualified publication, any
@@ -81,13 +85,40 @@ request that adds or changes them is the enrollment's review:
 so keep any version that must stay private out of it and ask the owner how to
 proceed.
 
-The policy pins the hash of every Claude source file, so **every new upstream
-release needs a new enrollment**. Until it merges, runs report `held`.
+**Every new upstream release needs a new enrollment.** `acceptance.json` names one
+release, and `policy.json` pins the hash of every Claude source file, skill text
+included. Until the new enrollment merges, runs report `held`.
+
+This is narrower than [ADR 0002](../adr/0002-release-qualification.md), which
+lets an unchanged, reviewed repacker publish a new verified upstream payload
+without another downstream agent review of the copied payload. The ADR keeps
+launchers, hooks, agents, page scripts, other executables, and literal origins
+enrolled and reviewed.
+
+**Open prerequisite for unattended refreshes, with no ticket yet:** the owner
+chooses whether to keep a review for every release or to change the enrollment so
+that a release within the ADR's exception needs none.
 
 ## Turn it on
 
 The schedule is off because the committed `on:` block has no `schedule` key.
 Each step below needs the owner's approval and is separate from the others.
+
+**What activation waits for**
+
+[#10](https://github.com/nisavid/impeccable/issues/10) names three
+prerequisites. None is fully met as of 2026-12-31:
+
+| Prerequisite | Current state |
+| --- | --- |
+| Reviewed release procedure | The repacker ([#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is still in review under #10. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
+| Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags. `marketplace` has no ruleset, and no reviewed command can advance it; both are part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
+| Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
+
+Hourly checks only read, so they would work without the last two. #10 makes no
+exception for a read-only schedule, so **the owner decides whether hourly checks
+may start before all three are met**. Publishing needs all three, unless the
+owner narrows them.
 
 **Manual checks**
 
@@ -127,6 +158,7 @@ gh api repos/nisavid/impeccable/actions/workflows/repack-refresh.yml --jq .state
 
 Leave `REPACK_REFRESH_PUBLISH` unset until all of these are true:
 
+- The three prerequisites above are met.
 - An enrollment for the selected release is on `main`.
 - The publication commands accept a workflow's token. Today they require the
   maintainer's own `gh` login and an approved digest for each act.
@@ -145,7 +177,8 @@ gh variable set REPACK_REFRESH_PUBLISH -R nisavid/impeccable --body true
 
 The publish job's token can write repository contents. It can't bypass the
 rules on `main` or change an existing `repack-v*` tag. The `marketplace` branch
-has no ruleset.
+has no ruleset, and `contents: write` could also edit or delete a published
+release or its assets.
 
 ## Turn it off
 
@@ -175,20 +208,59 @@ than the newest published release) or `marketplace-behind` (the newest published
 release isn't on `marketplace`). Later runs hold until it is reconciled:
 
 1. Disable the workflow, and wait until no run is in progress.
-2. Read what exists:
+2. Read the tags, the releases with their asset digests, and the `marketplace`
+   commit:
 
 ```sh
-gh api repos/nisavid/impeccable/git/matching-refs/tags/repack-v
-gh release list -R nisavid/impeccable
-gh api repos/nisavid/impeccable/git/ref/heads/marketplace
+gh api repos/nisavid/impeccable/git/matching-refs/tags/repack-v --jq '.[] | [.ref, .object.sha] | @tsv'
+gh api --paginate repos/nisavid/impeccable/releases --jq '.[] | [.id, .tag_name, .draft, (.assets[] | .name, .digest)] | @tsv'
+gh api repos/nisavid/impeccable/git/ref/heads/marketplace --jq .object.sha
 ```
 
-3. Compare the tag commit, the release asset's digest, and the `marketplace`
-   commit with the candidate in the run's record.
-4. If they match, finish the remaining acts with the reviewed publication
-   commands. If any differs, stop and ask the owner. Never move or delete a
-   `repack-v*` tag, and never replace a published asset.
-5. Enable the workflow and confirm that a run reports `no-change`.
+3. Read the release record at the interrupted version's tag commit, and again at
+   the `marketplace` commit:
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  'repos/nisavid/impeccable/contents/plugins/impeccable/RELEASE.json?ref=<commit>' \
+  | jq '{version: .allocation.version, reservationSha256, policySha256, procedureRevision}'
+```
+
+   Find the run whose record has that version as its `candidate`, and compare:
+
+   | On GitHub | In the run's record |
+   | --- | --- |
+   | `reservationSha256` at the tag commit | `candidate.reservationSha256` |
+   | `policySha256` at the tag commit | `candidate.policySha256` |
+   | `procedureRevision` at the tag commit | `procedureRevision` |
+   | The release asset's digest, if an asset exists | `candidate.archive.sha256` |
+
+   The record at the `marketplace` commit must match the same values if the
+   branch already advanced. If it didn't, that commit must be the
+   `lastPublication.commit` in the run's record.
+
+   With no run record, compare with the evidence retained for the
+   [publication commands](../repack-publication-commands.md): the `reservation`,
+   `candidateRecord`, and `snapshotBinding` files that the request pins, and the
+   request's `assetSha256`. The commit in `snapshotBinding` must be the tag
+   commit. With neither, stop and ask the owner.
+4. If anything differs, stop and ask the owner. Never move or delete a
+   `repack-v*` tag, and never replace a published asset. If everything matches:
+   - `release-unpublished`: finish the draft and publish acts with the publication
+     commands. Each act needs its own approval. The reason then becomes
+     `marketplace-behind`.
+   - `marketplace-behind`: wait for
+     [#30](https://github.com/nisavid/impeccable/issues/30). The commands can only
+     create `marketplace`, and it already exists. Don't push to it by hand.
+5. Once `marketplace` holds the release, enable the workflow and start a run.
+   Confirm that `lastPublication.version` in its record is the recovered version
+   and that `reason` is neither `release-unpublished` nor `marketplace-behind`.
+   The outcome can still be `held` if upstream has a newer release.
+
+**A rejected candidate** that already has a tag also shows up as
+`release-unpublished`. Keep the tag, and don't publish the candidate. Its version
+stays used. Runs hold until a higher version is published, so the workflow can't
+build the next one itself. Ask the owner for the route to the next version.
 
 **A failed check** names its error in the record. Start one new run for a
 network or GitHub error. If upstream changed a tag, asset, or commit, or a
