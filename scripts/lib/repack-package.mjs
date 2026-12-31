@@ -4,6 +4,7 @@ import { signaturePayload } from '../sign-bundle.mjs';
 import { allocateVersion, parseStableVersion } from './repack-version.mjs';
 import { checkedFile, digest, fail, FORK_REPOSITORY_URL, hash, inputsDigest, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 import { buildClaudePackage } from './repack-claude.mjs';
+import { needsReviewedPin, SKILL_SOURCE_PREFIX } from './repack-claude-review.mjs';
 
 export { jsonBytes };
 function commit(value) {
@@ -11,7 +12,7 @@ function commit(value) {
 }
 
 // Every source-commit file is pinned as {path, mode, sha256}: the portable
-// supplemental files in the pin, and the Claude plugin inventory in the policy.
+// supplemental files in the pin, and the reviewed Claude files in the policy.
 export function sourcePins(pin, policy) {
   if (!Array.isArray(pin?.sourceFiles)) fail('Source-file inventory mismatch.');
   if (Object.hasOwn(policy ?? {}, 'claude') && !Array.isArray(policy.claude?.sourceFiles)) fail('Complete Claude enrollment required.');
@@ -24,6 +25,10 @@ export function sourcePins(pin, policy) {
     digest(record.sha256);
   }
   if (new Set(pins.map(record => record.path)).size !== pins.length) fail('Duplicate source pin.');
+  // An older policy pins the copied skill content. Ignoring those pins would let
+  // them look enforced, so the policy must drop them.
+  const copied = pins.map(record => record.path).filter(path => path.startsWith(SKILL_SOURCE_PREFIX) && !needsReviewedPin(path));
+  if (copied.length) fail(`Claude enrollment must not pin copied skill content; remove these entries from policy.claude.sourceFiles: ${copied.sort().join(', ')}`);
   return pins;
 }
 
@@ -216,7 +221,7 @@ function assembleCandidate(input) {
   ], inputMapping: skill.map(file => ({ source: `${policy.skillPrefix}${file.name}`, destination: `skills/impeccable/${file.name}`, mode: file.mode, sha256: hash(file.bytes) })), inventory: inventory(payload) };
   payload.push({ name: 'RELEASE.json', mode: 0o644, bytes: jsonBytes(provenance) });
   const claude = claudePins && buildClaudePackage({
-    archive, codexSkill: skill, policy, pins: claudePins, pluginListing: input.pluginListing, sourceMap, manifest, version,
+    archive, codexSkill: skill, policy, pins: claudePins, pluginListing: input.pluginListing, pluginFiles: input.pluginFiles, sourceMap, manifest, version,
     provenance: { upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: provenance.policySha256, signature, capabilities, observedEngine },
   });
   const bytes = writeZip(payload);
@@ -224,7 +229,7 @@ function assembleCandidate(input) {
   const candidate = { schema: 1, version, tag: `repack-v${version}`, qualification: 'required', upstream: pin, procedureRevision, reservationSha256, policySha256: provenance.policySha256, observedEngine, archive: { name: `impeccable-${version}.zip`, size: bytes.length, sha256: hash(bytes) }, inventory: inventory(payload), marketplaceCatalogSha256: hash(jsonBytes(catalog)), checks: { signature, payloadFidelity: true, archiveStructure: true }, limits: ['The caller verifies the executing procedure revision. The repacker compares the supplied revision with the reservation.', 'Source supplemental hashes identify inputs but do not independently authenticate their publisher.', 'Runtime-origin inventory recognizes literal http(s) origins only; dynamic behavior requires reviewed enrollment and runtime qualification.', 'Relative-link validation checks inline angle-bracket destinations and bare destinations with balanced parentheses. It allows surrounding whitespace and optional quoted titles and skips code spans and line-leading fences. Client discovery, hook delivery, engine execution, and synchronization require separate observations.', `The engine is upstream's. The signed archive names version ${observedEngine.version} and a checksum for each platform asset. The build checks that these records are well formed, name one version, and cover every required platform. The fork does not review the engine's behavior.`] };
   if (claude) {
     candidate.claude = claude.record;
-    candidate.limits.push('The Claude tree equals the pinned upstream plugin inventory; files that differ from the signed archive come from the source commit, whose hashes identify inputs and do not authenticate their publisher. Client loading, hook delivery, and the local commit require separate observations.');
+    candidate.limits.push('No Claude skill or agent byte comes from the source commit: each file is the signed copy, rewritten for the plugin where it is markdown that names a script path. The Claude hooks file comes from the source commit, whose hashes identify inputs and do not authenticate their publisher. Client loading, hook delivery, and the local commit require separate observations.');
   }
   return { archive: bytes, payload: readZip(bytes), catalog, candidate, ...(claude && { claude: { files: claude.files, catalog: claude.catalog } }) };
 }

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { buildCandidate, checkEnrollment, jsonBytes, sourcePins } from './lib/repack-package.mjs';
 import { inputsDigest } from './lib/repack-common.mjs';
 import { safePath } from './lib/repack-zip.mjs';
-import { CLAUDE_MARKETPLACE_DIRECTORY } from './lib/repack-claude.mjs';
+import { CLAUDE_MARKETPLACE_DIRECTORY, isBuiltFromSignedCopy } from './lib/repack-claude.mjs';
 import { commitSnapshot } from './lib/repack-git-commit.mjs';
 
 export { allocateVersion, selectRelease } from './lib/repack-version.mjs';
@@ -137,7 +137,9 @@ function readInputs({ request, resolve, pin, policy }) {
   if (!lstatSync(sourceRoot).isDirectory()) throw new Error('Supplemental source root must be a directory.');
   const sources = sourcePins(pin, policy).map(expected => ({ path: expected.path, ...readSupplemental(sourceRoot, expected.path) }));
   const pluginListing = Object.hasOwn(policy, 'claude') ? listStagedFiles(sourceRoot, 'plugin') : undefined;
-  return { universal: readFileSync(resolve(request.universal)), signature: readFileSync(resolve(request.signature)), pin, policy, sources, pluginListing, procedureRevision: request.procedureRevision };
+  // Read only to compare with the files built from the signed Claude copy.
+  const pluginFiles = pluginListing?.filter(isBuiltFromSignedCopy).map(name => ({ path: name, ...readSupplemental(sourceRoot, name) }));
+  return { universal: readFileSync(resolve(request.universal)), signature: readFileSync(resolve(request.signature)), pin, policy, sources, pluginListing, pluginFiles, procedureRevision: request.procedureRevision };
 }
 
 // A check request is a build request without a reservation.

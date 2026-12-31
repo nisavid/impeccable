@@ -41,17 +41,21 @@ function claudeHooks(scripts, { plugin = false } = {}) {
   };
 }
 
-export const claudeProjectSkill = '---\nname: impeccable\nversion: 4.8.0\nallowed-tools:\n  - Bash(.claude/skills/impeccable/scripts/impeccable *)\n---\nRun `.claude/skills/impeccable/scripts/impeccable context`. Read [guide](reference/guide.md).\n';
+export const claudeProjectSkill = '---\nname: impeccable\nversion: 4.8.0\n---\nRun `.claude/skills/impeccable/scripts/impeccable context`. Read [guide](reference/guide.md).\n';
 export const claudePluginSkill = '---\nname: impeccable\nversion: 4.8.0\n---\nRun `"${CLAUDE_SKILL_DIR}/scripts/impeccable" context`. Read [guide](reference/guide.md).\n';
 export const claudeProjectAgent = '---\nname: impeccable-documenter\n---\nRun `.claude/skills/impeccable/scripts/impeccable document`.\n';
-export const claudePluginAgent = '---\nname: impeccable-documenter\n---\nRun `"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable" document`.\n';
+export const claudePluginAgent = '---\nname: impeccable-documenter\n---\nRun `${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable document`.\n';
 
 // The reservation's input binding, restated here so that a change to the
 // tool's own expression fails a test.
 const inputsDigest = ({ pin, policy }) => sha256(json({ pin, policy }));
 
-export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = true, changeClaude = () => {} } = {}) {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+// Restated here so that a change to the builder's rule for reviewed pins fails a test.
+const isPinned = path => path === 'plugin/hooks/hooks.json' || path.startsWith('plugin/agents/');
+const isSkillOrAgent = path => path.startsWith('plugin/skills/impeccable/') || path.startsWith('plugin/agents/');
+
+export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = true, changeClaude = () => {}, keys = generateKeyPairSync('ed25519') } = {}) {
+  const { privateKey, publicKey } = keys;
   const skills = [file('SKILL.md', '---\nname: impeccable\nversion: 4.8.0\n---\nRead [guide](reference/guide.md).\n'), file('reference/guide.md', 'Guide\n'), file('scripts/impeccable', '#!/bin/sh\nprintf "fixture engine\\n"\n', 0o755), file('scripts/impeccable.cmd', '@echo off\r\n'), file('scripts/VERSION', '0.1.18\n'), file('scripts/engine-checksums.txt', engineManifest('0.1.18', '01234')), file('agents/impeccable_documenter.toml', 'name = "impeccable_documenter"\n')];
   const windows = 'cmd /c if exist ".codex\\skills\\impeccable\\scripts\\impeccable.cmd" ".codex\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
   const nativeWindows = 'cmd /c if exist "${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd" "${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
@@ -69,8 +73,8 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
     agents: [file('impeccable-documenter.md', claudeProjectAgent)],
     settings: file('.claude/settings.json', json(claudeHooks('${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts'))),
   };
-  // Upstream's complete plugin inventory: the provider copy, with the markdown
-  // that upstream rewrites for its plugin, plus the plugin hooks.
+  // Upstream's plugin skill, agents, and hooks: the provider copy, with the
+  // markdown that upstream rewrites for its plugin, plus the plugin hooks.
   const claudeSources = [
     ...claudeArchive.skill.map(entry => file(`plugin/skills/impeccable/${entry.name}`, entry.name === 'SKILL.md' ? claudePluginSkill : entry.bytes, entry.mode)),
     file('plugin/agents/impeccable-documenter.md', claudePluginAgent),
@@ -107,7 +111,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
       agentsPrefix: '.claude/agents/',
       projectHooksPath: '.claude/settings.json',
       hooks: JSON.parse(claudeSources.find(entry => entry.name === 'plugin/hooks/hooks.json').bytes),
-      sourceFiles: claudeSources.map(f => ({ path: f.name, mode: f.mode, sha256: sha256(f.bytes) })),
+      sourceFiles: claudeSources.filter(f => isPinned(f.name)).map(f => ({ path: f.name, mode: f.mode, sha256: sha256(f.bytes) })),
       excludedSourcePaths: ['plugin/.claude-plugin/plugin.json', 'plugin/.grok-plugin/plugin.json'],
     };
   }
@@ -115,14 +119,20 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
   const version = '4.8.1+from.4.8.0';
   const exposureInventory = { complete: true, records: [{ version: '4.8.0' }] };
   const reservation = { schema: 1, version, upstream: pin.version, binding: { procedureRevision, inputsSha256: inputsDigest({ pin, policy }) }, advance: false, exposureInventory, exposureInventorySha256: sha256(json(exposureInventory)) };
-  const sourceRecords = [...sources, ...(claude ? claudeSources : [])].map(f => ({ path: f.name, bytes: f.bytes, mode: f.mode }));
-  // The staged plugin tree also holds files outside the inventory, such as upstream's manifest.
+  const record = f => ({ path: f.name, bytes: f.bytes, mode: f.mode });
+  const claudeRecords = claude ? claudeSources.map(record) : [];
+  const sourceRecords = [...sources.map(record), ...claudeRecords.filter(entry => isPinned(entry.path))];
+  // The staged plugin tree also holds files that no pin covers: the skill, which
+  // is compared with the signed copy, and excluded files such as upstream's manifest.
   const stagedOnly = claude ? [
+    ...claudeRecords.filter(entry => !isPinned(entry.path)),
     { path: 'plugin/.claude-plugin/plugin.json', bytes: json({ ...manifest, skills: './skills/' }), mode: 0o644 },
     { path: 'plugin/.grok-plugin/plugin.json', bytes: json({ name: manifest.name, version: manifest.version }), mode: 0o644 },
   ] : [];
-  const pluginListing = claude ? [...claudeSources.map(f => f.name), ...stagedOnly.map(f => f.path)].sort() : undefined;
-  return { universal, signature, sources: sourceRecords, stagedOnly, pluginListing, pin, policy, version, procedureRevision, reservation };
+  const pluginListing = claude ? [...sourceRecords, ...stagedOnly].map(entry => entry.path).filter(name => name.startsWith('plugin/')).sort() : undefined;
+  // The same records as above, so that an edit changes the one staged file.
+  const pluginFiles = claude ? claudeRecords.filter(entry => isSkillOrAgent(entry.path)) : undefined;
+  return { universal, signature, sources: sourceRecords, stagedOnly, pluginListing, pluginFiles, pin, policy, version, procedureRevision, reservation };
 }
 
 // Recompute the reservation's input binding after a test edits the pin or policy.
@@ -131,7 +141,7 @@ export function rebind(input) {
   return input;
 }
 
-export const source = (input, path) => input.sources.find(entry => entry.path === path);
+export const source = (input, path) => [...input.sources, ...input.stagedOnly].find(entry => entry.path === path);
 export const sourcePin = (input, path) => [...input.pin.sourceFiles, ...(input.policy.claude?.sourceFiles ?? [])].find(entry => entry.path === path);
 
 // Replace a source file's bytes or mode and repin it, as an enrollment of
@@ -145,9 +155,9 @@ export function repin(input, path, { bytes, mode } = {}) {
   return rebind(input);
 }
 
-// Drop a source file and its pin, as if upstream's plugin tree lacked it.
+// Drop a source file and any pin on it, as if upstream's plugin tree lacked it.
 export function unpin(input, path) {
-  input.sources = input.sources.filter(entry => entry.path !== path);
+  for (const list of ['sources', 'stagedOnly', 'pluginFiles']) input[list] = input[list]?.filter(entry => entry.path !== path);
   if (input.pluginListing) input.pluginListing = input.pluginListing.filter(entry => entry !== path);
   for (const list of [input.pin.sourceFiles, input.policy.claude?.sourceFiles ?? []]) {
     const index = list.findIndex(entry => entry.path === path);
@@ -201,6 +211,17 @@ export function runRepack(args, options = {}) {
   return result;
 }
 
+// A `changeClaude` change that adds or replaces one skill file in both the signed
+// Claude copy and the staged plugin tree, as an upstream release would.
+export const claudeSkillFile = (name, signed, { staged = signed, mode = 0o644 } = {}) => ({ archive, sources }) => {
+  const put = (list, entry) => {
+    const index = list.findIndex(other => other.name === entry.name);
+    list.splice(index < 0 ? list.length : index, index < 0 ? 0 : 1, entry);
+  };
+  put(archive.skill, file(name, signed, mode));
+  put(sources, file(`plugin/skills/impeccable/${name}`, staged, mode));
+};
+
 // Add a file to the staged plugin tree, pinned or not.
 export function stagePluginFile(input, path, bytes, { pin = false } = {}) {
   const entry = { path, bytes: Buffer.from(bytes), mode: 0o644 };
@@ -211,5 +232,6 @@ export function stagePluginFile(input, path, bytes, { pin = false } = {}) {
     input.stagedOnly.push(entry);
   }
   input.pluginListing = [...input.pluginListing, path].sort();
+  if (isSkillOrAgent(path)) input.pluginFiles.push(entry);
   return rebind(input);
 }

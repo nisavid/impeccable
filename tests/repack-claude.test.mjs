@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { readZip } from '../scripts/lib/repack-zip.mjs';
-import { buildCandidate } from '../scripts/lib/repack-package.mjs';
-import { sha256, validateCandidate, writeCandidate } from '../scripts/repack.mjs';
-import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, engineManifest, file, fixture, json, literalOrigins, putIn, rebind, repin, runRepack, source, sourcePin, stagePluginFile, stageRequest, stageReservation, unpin } from './lib/repack-fixture.mjs';
+import { buildCandidate, checkEnrollment } from '../scripts/lib/repack-package.mjs';
+import { loadBuildRequest, sha256, validateCandidate, writeCandidate } from '../scripts/repack.mjs';
+import { claudePluginAgent, claudePluginSkill, claudeProjectAgent, claudeProjectSkill, claudeSkillFile, engineManifest, file, fixture, json, literalOrigins, putIn, rebind, repin, runRepack, source, sourcePin, stagePluginFile, stageRequest, stageReservation, unpin } from './lib/repack-fixture.mjs';
 
 const claudeFiles = result => new Map(result.claude.files.map(entry => [entry.name, entry]));
 const plugin = 'plugins/impeccable/';
@@ -41,9 +42,10 @@ test('builds a deterministic Claude plugin tree and catalog beside the portable 
   assert.equal(files.get(`${plugin}skills/impeccable/scripts/impeccable`).mode, 0o755);
   assert.equal(files.get(`${plugin}skills/impeccable/reference/guide.md`).bytes.toString(), 'Guide\n');
   assert.deepEqual(files.get(`${plugin}hooks/hooks.json`).bytes, source(input, 'plugin/hooks/hooks.json').bytes);
-  // The built skill, agents, and hooks equal the pinned upstream plugin inventory exactly.
+  // The built skill, agents, and hooks equal the staged upstream plugin files, and only the hooks and agents are pinned.
   const built = [...files].filter(([name]) => /^plugins\/impeccable\/(skills|agents|hooks)\//.test(name)).map(([name, entry]) => [`plugin/${name.slice(plugin.length)}`, entry.mode, sha256(entry.bytes)]).sort();
-  assert.deepEqual(built, input.policy.claude.sourceFiles.map(pin => [pin.path, pin.mode, pin.sha256]).sort());
+  assert.deepEqual(built, [source(input, 'plugin/hooks/hooks.json'), ...input.pluginFiles].map(entry => [entry.path, entry.mode, sha256(entry.bytes)]).sort());
+  assert.deepEqual(input.policy.claude.sourceFiles.map(pin => pin.path).sort(), ['plugin/agents/impeccable-documenter.md', 'plugin/hooks/hooks.json']);
   for (const [name, entry] of files) {
     if (name.endsWith('.md')) assert.doesNotMatch(entry.bytes.toString(), /\.claude\/skills\/impeccable\/scripts/, name);
   }
@@ -51,9 +53,10 @@ test('builds a deterministic Claude plugin tree and catalog beside the portable 
   assert.equal(provenance.format, 'claude-code-plugin');
   const mapping = new Map(provenance.inputMapping.map(entry => [entry.destination, entry]));
   assert.deepEqual(mapping.get('skills/impeccable/reference/guide.md'), { origin: 'signed-archive', source: '.claude/skills/impeccable/reference/guide.md', destination: 'skills/impeccable/reference/guide.md', mode: 0o644, sha256: sha256('Guide\n') });
-  assert.deepEqual(mapping.get('skills/impeccable/SKILL.md'), { origin: 'source-commit', source: 'plugin/skills/impeccable/SKILL.md', destination: 'skills/impeccable/SKILL.md', mode: 0o644, sha256: sha256(claudePluginSkill) });
+  assert.deepEqual(mapping.get('skills/impeccable/SKILL.md'), { origin: 'signed-archive-rewritten', source: '.claude/skills/impeccable/SKILL.md', sourceSha256: sha256(claudeProjectSkill), destination: 'skills/impeccable/SKILL.md', mode: 0o644, sha256: sha256(claudePluginSkill) });
   assert.equal(mapping.get('hooks/hooks.json').origin, 'source-commit');
-  assert.equal(mapping.get('agents/impeccable-documenter.md').origin, 'source-commit');
+  assert.deepEqual(mapping.get('agents/impeccable-documenter.md'), { origin: 'signed-archive-rewritten', source: '.claude/agents/impeccable-documenter.md', sourceSha256: sha256(claudeProjectAgent), destination: 'agents/impeccable-documenter.md', mode: 0o644, sha256: sha256(claudePluginAgent) });
+  assert.deepEqual([...mapping.values()].filter(entry => entry.origin === 'source-commit').map(entry => entry.destination).sort(), ['LICENSE', 'NOTICE.md', 'hooks/hooks.json']);
   assert.deepEqual(mapping.get('skills/impeccable/scripts/impeccable'), { origin: 'signed-archive', source: '.claude/skills/impeccable/scripts/impeccable', destination: 'skills/impeccable/scripts/impeccable', mode: 0o755, sha256: sha256(files.get(`${plugin}skills/impeccable/scripts/impeccable`).bytes) });
   assert.equal(mapping.get('LICENSE').origin, 'source-commit');
   assert.deepEqual(provenance.inventory.map(entry => entry.path), [...files.keys()].filter(name => name.startsWith(plugin) && name !== `${plugin}RELEASE.json`).map(name => name.slice(plugin.length)).sort());
@@ -185,40 +188,175 @@ test('requires every launcher operand of a Claude hook command to be the plugin 
 
 test('binds a Claude copy of an executable outside the runtime paths to the enrolled one', () => {
   // bin/helper has no runtime prefix or extension, so only its execute bit gates it.
-  const input = fixture(files => files.push(file('bin/helper', '#!/bin/sh\necho reviewed helper\n', 0o755)));
-  input.policy.executableFiles = [...input.policy.executableFiles, 'bin/helper'];
-  input.policy.runtimeBaseline.files.push({ path: 'bin/helper', sha256: sha256(Buffer.from('#!/bin/sh\necho reviewed helper\n')) });
-  assert.doesNotThrow(() => buildCandidate(rebind(input)));
-  repin(input, 'plugin/skills/impeccable/bin/helper', { bytes: '#!/bin/sh\necho other helper\n' });
-  assert.throws(() => buildCandidate(input), { message: 'Claude runtime differs from the enrolled Codex runtime: bin/helper' });
+  const helper = '#!/bin/sh\necho reviewed helper\n';
+  const build = changeClaude => {
+    const input = fixture(files => files.push(file('bin/helper', helper, 0o755)), [], { changeClaude });
+    input.policy.executableFiles = [...input.policy.executableFiles, 'bin/helper'];
+    input.policy.runtimeBaseline.files.push({ path: 'bin/helper', sha256: sha256(helper) });
+    return () => buildCandidate(rebind(input));
+  };
+  assert.doesNotThrow(build());
+  assert.throws(build(claudeSkillFile('bin/helper', '#!/bin/sh\necho other helper\n', { mode: 0o755 })), { message: 'Claude runtime differs from the enrolled Codex runtime: bin/helper' });
+});
+
+const signedKeys = generateKeyPairSync('ed25519');
+// A release signed by one key, so that two of them can share a policy.
+const release = (...changes) => fixture(undefined, [], { keys: signedKeys, changeClaude: files => changes.forEach(change => change(files)) });
+
+test('releases that differ only in copied skill content pass check and build under one policy', t => {
+  const guide = verb => claudeSkillFile('reference/guide.md', `Run \`.claude/skills/impeccable/scripts/impeccable ${verb}\`.\n`, { staged: `Run \`"<skill-base-dir>/scripts/impeccable" ${verb}\`.\n` });
+  const releases = {
+    first: release(guide('audit')),
+    'changed file': release(guide('polish')),
+    'added file': release(guide('audit'), claudeSkillFile('reference/new.md', 'New\n'), claudeSkillFile('assets/new.svg', '<svg/>\n')),
+  };
+  const built = {};
+  for (const [name, input] of Object.entries(releases)) {
+    assert.deepEqual(json(input.policy), json(releases.first.policy), name);
+    const root = mkdtempSync(path.join(tmpdir(), 'impeccable-claude-copied-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const put = putIn(root);
+    const request = stageRequest(input, put);
+    const checked = runRepack(['check', put('check.json', json(request))]);
+    assert.equal(checked.status, 0, `${name}: ${checked.stderr}`);
+    const result = runRepack(['build', put('build.json', json({ ...request, reservation: stageReservation(input, put) })), path.join(root, 'candidate')]);
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    const skill = path.join(root, 'candidate/claude-marketplace/plugins/impeccable/skills/impeccable');
+    built[name] = { guide: readFileSync(path.join(skill, 'reference/guide.md'), 'utf8'), references: readdirSync(path.join(skill, 'reference')) };
+  }
+  assert.deepEqual(built, {
+    first: { guide: 'Run `"<skill-base-dir>/scripts/impeccable" audit`.\n', references: ['guide.md'] },
+    'changed file': { guide: 'Run `"<skill-base-dir>/scripts/impeccable" polish`.\n', references: ['guide.md'] },
+    'added file': { guide: 'Run `"<skill-base-dir>/scripts/impeccable" audit`.\n', references: ['guide.md', 'new.md'] },
+  });
+});
+
+test('a release that changes a reviewed Claude surface stops under the earlier policy', () => {
+  const { policy } = release();
+  const agent = (archive, text) => { archive.agents[0] = file('impeccable-documenter.md', text); };
+  const stagedEntry = (sources, name) => sources.find(entry => entry.name === name);
+  const stops = {
+    'changed agent': [({ archive, sources }) => {
+      agent(archive, claudeProjectAgent.replace('document`', 'other`'));
+      stagedEntry(sources, 'plugin/agents/impeccable-documenter.md').bytes = Buffer.from(claudePluginAgent.replace('document`', 'other`'));
+    }, 'Source-file hash or mode mismatch: plugin/agents/impeccable-documenter.md'],
+    'agent changed only in the signed copy': [({ archive }) => agent(archive, claudeProjectAgent.replace('document`', 'other`')),
+      'Staged plugin file differs from the file built from the signed Claude copy: plugin/agents/impeccable-documenter.md'],
+    'added agent': [({ archive, sources }) => {
+      archive.agents.push(file('extra.md', 'Extra\n'));
+      sources.push(file('plugin/agents/extra.md', 'Extra\n'));
+    }, 'Staged plugin file is not enrolled: plugin/agents/extra.md'],
+    'changed hooks': [({ sources }) => {
+      const hooks = stagedEntry(sources, 'plugin/hooks/hooks.json');
+      hooks.bytes = Buffer.from(hooks.bytes.toString().replace('"timeout": 30', '"timeout": 31'));
+    }, 'Source-file hash or mode mismatch: plugin/hooks/hooks.json'],
+    'changed runtime file': [claudeSkillFile('scripts/impeccable', '#!/bin/sh\nexit 0\n', { mode: 0o755 }), 'Claude runtime differs from the enrolled Codex runtime: scripts/impeccable'],
+    // The baseline leaves out the engine identity files, so this equality ties them to the signed Codex copies.
+    'changed engine version': [claudeSkillFile('scripts/VERSION', '0.1.19\n'), 'Claude runtime differs from the enrolled Codex runtime: scripts/VERSION'],
+    'changed engine checksums': [claudeSkillFile('scripts/engine-checksums.txt', engineManifest('0.1.18', '56789')), 'Claude runtime differs from the enrolled Codex runtime: scripts/engine-checksums.txt'],
+    'added runtime file': [claudeSkillFile('reference/tool.py', 'pass\n'), 'Claude runtime-file inventory differs from the enrolled runtime.'],
+    'added executable': [claudeSkillFile('reference/tool', '#!/bin/sh\n', { mode: 0o755 }), 'Claude executable inventory differs from the enrolled executables.'],
+    'new area of plugin/': [({ sources }) => sources.push(file('plugin/commands/design.md', 'Command\n')), 'Staged plugin file is not enrolled: plugin/commands/design.md'],
+  };
+  for (const [name, [change, message]] of Object.entries(stops)) {
+    const input = release(change);
+    input.policy = structuredClone(policy);
+    // The loader reads exactly the pinned sources, so an unpinned file is only staged.
+    input.sources = input.sources.filter(entry => sourcePin(input, entry.path));
+    rebind(input);
+    assert.throws(() => buildCandidate(input), { message }, name);
+    assert.throws(() => checkEnrollment(input), { message }, name);
+  }
+});
+
+test('refuses a signed SKILL.md that declares allowed-tools', () => {
+  const declared = lines => claudeProjectSkill.replace('version: 4.8.0\n', `version: 4.8.0\n${lines}`);
+  for (const lines of ['allowed-tools:\n  - Bash(.claude/skills/impeccable/scripts/impeccable *)\n', 'allowed-tools: Bash\n', '"allowed-tools": [Bash]\n', 'Allowed-Tools : Bash\n']) {
+    // Upstream strips the key from its plugin copy, so the staged file does not show it.
+    assert.throws(() => buildCandidate(release(claudeSkillFile('SKILL.md', declared(lines), { staged: claudePluginSkill }))), { message: 'Signed Claude SKILL.md declares allowed-tools; review the tool grant.' }, lines);
+  }
+  // The skill's prose may name the key, and `disallowed-tools` grants nothing.
+  const prose = '\nThe `allowed-tools` key grants tool use.\n';
+  assert.doesNotThrow(() => buildCandidate(release(claudeSkillFile('SKILL.md', declared('disallowed-tools: Bash\n') + prose, { staged: claudePluginSkill.replace('version: 4.8.0\n', 'version: 4.8.0\ndisallowed-tools: Bash\n') + prose }))));
+});
+
+test('refuses a policy that pins copied skill content and names every pin to remove', () => {
+  const input = fixture();
+  for (const name of ['reference/guide.md', 'SKILL.md']) {
+    const { path: pinned, mode, bytes } = source(input, `plugin/skills/impeccable/${name}`);
+    input.policy.claude.sourceFiles.push({ path: pinned, mode, sha256: sha256(bytes) });
+  }
+  assert.throws(() => buildCandidate(rebind(input)), { message: 'Claude enrollment must not pin copied skill content; remove these entries from policy.claude.sourceFiles: plugin/skills/impeccable/SKILL.md, plugin/skills/impeccable/reference/guide.md' });
+});
+
+test('no change to the staged plugin tree changes what a build puts out', t => {
+  const input = fixture();
+  const clean = buildCandidate(input);
+  const outcomes = {};
+  const attempt = (label, change) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'impeccable-claude-staged-'));
+    try {
+      const put = putIn(root);
+      const request = put('build.json', json({ ...stageRequest(input, put), reservation: stageReservation(input, put) }));
+      change(path.join(root, 'source'), put);
+      let result;
+      try {
+        result = buildCandidate(loadBuildRequest(request));
+      } catch (error) {
+        outcomes[label] = error.message;
+        return;
+      }
+      assert.deepEqual(result, clean, label);
+      outcomes[label] = 'same output';
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  attempt('clean', () => {});
+  for (const name of input.pluginListing) {
+    attempt(`changed ${name}`, root => appendFileSync(path.join(root, name), '\n'));
+    attempt(`mode ${name}`, root => chmodSync(path.join(root, name), lstatSync(path.join(root, name)).mode ^ 0o100));
+    attempt(`missing ${name}`, root => unlinkSync(path.join(root, name)));
+  }
+  for (const name of ['plugin/skills/impeccable/reference/extra.md', 'plugin/skills/impeccable/scripts/extra.sh', 'plugin/agents/extra.md', 'plugin/hooks/extra.sh', 'plugin/skills/other/SKILL.md', 'plugin/extra.md']) {
+    attempt(`extra ${name}`, (root, put) => put(`source/${name}`, 'Extra\n'));
+  }
+  // Only the content of an excluded file, which the package never holds, leaves a build passing.
+  const excluded = ['plugin/.claude-plugin/plugin.json', 'plugin/.grok-plugin/plugin.json'];
+  assert.deepEqual(Object.keys(outcomes).filter(label => outcomes[label] === 'same output').sort(), ['clean', ...excluded.flatMap(name => [`changed ${name}`, `mode ${name}`])].sort());
+  const skill = 'plugin/skills/impeccable/reference/guide.md';
+  const differs = `Staged plugin file differs from the file built from the signed Claude copy: ${skill}`;
+  assert.equal(outcomes[`changed ${skill}`], differs);
+  assert.equal(outcomes[`mode ${skill}`], differs);
+  assert.equal(outcomes[`missing ${skill}`], `Signed Claude file is missing from the staged plugin tree: ${skill}`);
+  assert.equal(outcomes['extra plugin/skills/impeccable/reference/extra.md'], 'Staged plugin file is missing from the signed Claude copy: plugin/skills/impeccable/reference/extra.md');
+  for (const name of ['plugin/agents/extra.md', 'plugin/hooks/extra.sh', 'plugin/skills/other/SKILL.md', 'plugin/extra.md']) assert.equal(outcomes[`extra ${name}`], `Staged plugin file is not enrolled: ${name}`);
 });
 
 test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () => {
   const rejects = (input, pattern) => assert.throws(() => buildCandidate(input), pattern);
   const withArchive = change => fixture(undefined, [], { changeClaude: ({ archive }) => change(archive) });
 
-  // Every staged source must match its pin, whether or not the archive supplies its bytes.
-  for (const path of ['plugin/skills/impeccable/SKILL.md', 'plugin/skills/impeccable/reference/guide.md']) {
-    const changed = fixture();
-    source(changed, path).bytes = Buffer.from('changed\n');
-    rejects(changed, new RegExp(`Source-file hash or mode mismatch: ${path.replaceAll('.', '\\.')}`));
-  }
+  // Every pinned source must match its pin.
+  const changed = fixture();
+  source(changed, 'plugin/agents/impeccable-documenter.md').bytes = Buffer.from('changed\n');
+  rejects(changed, /Source-file hash or mode mismatch: plugin\/agents\/impeccable-documenter\.md/);
   const executable = fixture();
   source(executable, 'plugin/agents/impeccable-documenter.md').mode = 0o755;
   rejects(executable, /Source-file hash or mode mismatch: plugin\/agents\/impeccable-documenter\.md/);
   const missingSource = fixture();
   missingSource.sources = missingSource.sources.filter(entry => entry.path !== 'plugin/hooks/hooks.json');
   rejects(missingSource, /Source-file inventory mismatch/);
+  // Staged agents that were repinned to other bytes still differ from the signed copy.
+  rejects(repin(fixture(), 'plugin/agents/impeccable-documenter.md', { bytes: 'Other\n' }), /Staged plugin file differs from the file built from the signed Claude copy: plugin\/agents\/impeccable-documenter\.md/);
+  rejects(repin(fixture(), 'plugin/agents/impeccable-documenter.md', { mode: 0o755 }), /Claude hooks and agents must be pinned as 0644 files/);
 
-  // The pinned inventory and the signed Claude copy must hold the same paths.
-  rejects(unpin(fixture(), 'plugin/skills/impeccable/reference/guide.md'), /Claude skill inventory differs from the pinned upstream plugin inventory/);
-  rejects(stagePluginFile(fixture(), 'plugin/skills/impeccable/reference/new.md', 'New\n', { pin: true }), /Claude skill inventory differs from the pinned upstream plugin inventory/);
-
-  // The enrollment equals the staged plugin tree: a plugin-only file in neither the
-  // archive nor the pins, an unclassified plugin entry, and a stale pin or exclusion all fail.
-  for (const path of ['plugin/skills/impeccable/reference/plugin-only.md', 'plugin/agents/plugin-only.md', 'plugin/commands/design.md', 'plugin/README.md']) {
+  // The enrollment covers the staged plugin tree outside the skill: an unpinned agent,
+  // an unclassified plugin entry, and a stale pin or exclusion all fail.
+  for (const path of ['plugin/agents/plugin-only.md', 'plugin/commands/design.md', 'plugin/README.md']) {
     rejects(stagePluginFile(fixture(), path, 'Plugin only\n'), new RegExp(`Staged plugin file is not enrolled: ${path.replaceAll('.', '\\.')}`));
   }
+  rejects(stagePluginFile(fixture(), 'plugin/agents/plugin-only.md', 'Plugin only\n', { pin: true }), /Staged plugin file is missing from the signed Claude copy: plugin\/agents\/plugin-only\.md/);
   const stalePin = fixture();
   stalePin.pluginListing = stalePin.pluginListing.filter(entry => entry !== 'plugin/agents/impeccable-documenter.md');
   rejects(stalePin, /Enrolled plugin path is missing from the staged plugin tree: plugin\/agents\/impeccable-documenter\.md/);
@@ -233,32 +371,24 @@ test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () 
   const unlistedTree = fixture();
   delete unlistedTree.pluginListing;
   rejects(unlistedTree, /A staged listing of the plugin tree is required/);
+  const unreadTree = fixture();
+  delete unreadTree.pluginFiles;
+  rejects(unreadTree, /The staged Claude skill and agent files are required/);
+  const partlyRead = fixture();
+  partlyRead.pluginFiles.pop();
+  rejects(partlyRead, /Staged Claude skill and agent files differ from the staged listing/);
   rejects(unpin(fixture(), 'plugin/hooks/hooks.json'), /Claude hooks source required/);
 
-  // A non-markdown upstream plugin file that differs from the signed copy is taken from
-  // the source commit, and then fails the runtime equality with the Codex skill.
-  rejects(repin(fixture(), 'plugin/skills/impeccable/scripts/impeccable', { bytes: '#!/bin/sh\nexit 0\n' }), /Claude runtime differs from the enrolled Codex runtime: scripts\/impeccable/);
-
-  // The runtime baseline leaves out the engine identity files, so this equality is
-  // what ties the Claude copies to the identity read from the signed Codex copies.
-  for (const [name, bytes] of [['scripts/VERSION', '0.1.19\n'], ['scripts/engine-checksums.txt', engineManifest('0.1.18', '56789')]]) {
-    rejects(repin(fixture(), `plugin/skills/impeccable/${name}`, { bytes }), new RegExp(`Claude runtime differs from the enrolled Codex runtime: ${name.replaceAll('.', '\\.')}`));
-  }
-
-  // The Claude runtime, executable, and required inventories equal the enrolled ones.
+  // The Claude runtime and required inventories equal the enrolled ones.
   const droppedRuntime = withArchive(archive => { archive.skill = archive.skill.filter(entry => entry.name !== 'scripts/engine-checksums.txt'); });
-  unpin(droppedRuntime, 'plugin/skills/impeccable/scripts/engine-checksums.txt');
-  rejects(droppedRuntime, /Claude runtime-file inventory differs from the enrolled runtime/);
+  rejects(unpin(droppedRuntime, 'plugin/skills/impeccable/scripts/engine-checksums.txt'), /Claude runtime-file inventory differs from the enrolled runtime/);
   const droppedRequired = withArchive(archive => { archive.skill = archive.skill.filter(entry => entry.name !== 'reference/guide.md'); });
   unpin(droppedRequired, 'plugin/skills/impeccable/reference/guide.md');
   droppedRequired.policy.requiredSkillFiles.push('reference/guide.md');
   rejects(rebind(droppedRequired), /Missing support file: reference\/guide\.md/);
-  const extraExecutable = withArchive(archive => { archive.skill.find(entry => entry.name === 'reference/guide.md').mode = 0o755; });
-  repin(extraExecutable, 'plugin/skills/impeccable/reference/guide.md', { mode: 0o755 });
-  rejects(extraExecutable, /Claude executable inventory differs from the enrolled executables/);
 
-  rejects(withArchive(archive => { archive.agents = []; }), /Claude agents differ from the pinned upstream plugin inventory/);
-  rejects(withArchive(archive => { archive.agents.push(file('extra.md', 'Extra\n')); }), /Claude agents differ from the pinned upstream plugin inventory/);
+  rejects(withArchive(archive => { archive.agents = []; }), /Staged plugin file is missing from the signed Claude copy: plugin\/agents\/impeccable-documenter\.md/);
+  rejects(withArchive(archive => { archive.agents.push(file('extra.md', 'Extra\n')); }), /Signed Claude file is missing from the staged plugin tree: plugin\/agents\/extra\.md/);
   rejects(withArchive(archive => { archive.agents.push(file('nested/extra.md', 'Extra\n')); }), /Unexpected nested Claude agent path/);
   rejects(withArchive(archive => { delete archive.settings; }), /Missing support file: \.claude\/settings\.json/);
   rejects(repin(fixture(), 'plugin/hooks/hooks.json', { bytes: '{' }), /Malformed Claude hooks manifest/);
@@ -270,17 +400,21 @@ test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () 
     rejects(rebind(input), /Unsafe archive path/);
   }
   for (const unsupported of ['plugin/other.txt', 'plugin/agents/nested/x.md']) {
-    // Pinning a path outside the three inventory shapes fails before completeness.
+    // Pinning a path outside the supported shapes fails before completeness.
     const input = fixture();
     input.sources.push({ path: unsupported, bytes: Buffer.from('Extra\n'), mode: 0o644 });
     input.policy.claude.sourceFiles.push({ path: unsupported, mode: 0o644, sha256: sha256('Extra\n') });
     rejects(rebind(input), /Unsupported Claude supplemental source/);
   }
 
-  // The scripts-path search stays as a second guard: an upstream plugin SKILL.md that
-  // kept the project path is refused even though it hashes to its pin.
-  rejects(repin(fixture(), 'plugin/skills/impeccable/SKILL.md', { bytes: claudeProjectSkill }), /Claude package references the project-relative skill path: skills\/impeccable\/SKILL\.md/);
-  rejects(repin(fixture(), 'plugin/skills/impeccable/SKILL.md', { bytes: claudePluginSkill.replace('name: impeccable', 'name: renamed') }), /Unexpected upstream skill identity/);
+  // The scripts-path search stays as a second guard: it covers markdown that the
+  // rewrite does not reach, such as a notice.
+  const notice = 'See .claude/skills/impeccable/scripts\n';
+  const projectPath = repin(fixture(), 'NOTICE.md', { bytes: notice });
+  projectPath.policy.licenseFiles.find(entry => entry.name === 'NOTICE.md').sha256 = sha256(notice);
+  rejects(rebind(projectPath), /Claude package references the project-relative skill path: NOTICE\.md/);
+  const renamed = text => text.replace('name: impeccable', 'name: renamed');
+  rejects(release(claudeSkillFile('SKILL.md', renamed(claudeProjectSkill), { staged: renamed(claudePluginSkill) })), /Unexpected upstream skill identity/);
 
   // One pin shape, and no enrollment field that carries nothing.
   const oldShape = fixture();
