@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCandidate, checkEnrollment } from '../scripts/lib/repack-package.mjs';
-import { requireNoLoadTimeCommands } from '../scripts/lib/repack-skill-gate.mjs';
+import { requireFrontmatterKeys, requireNoLoadTimeCommands } from '../scripts/lib/repack-skill-gate.mjs';
 import { claudePluginSkill, claudeProjectSkill, claudeSkillFile, file, fixture, json, rebind, repin } from './lib/repack-fixture.mjs';
 import { sha256 } from '../scripts/repack.mjs';
 
@@ -42,6 +42,11 @@ for (const [label, release] of Object.entries(packages)) {
       ['key after a no-break space', 'name: impeccable\nversion: 4.8.0\n\u00a0allowed-tools: Bash', unsupported('\u00a0allowed-tools: Bash')],
       ['key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\rallowed-tools: Bash', differ('allowed-tools, name, version')],
       ['key after a line separator', 'name: impeccable\nversion: 4.8.0\u2028allowed-tools: Bash', differ('allowed-tools, name, version')],
+      // A --- after any other break must not end the block and hide the keys under it.
+      ['early marker after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r---\nallowed-tools: Bash', unsupported('---')],
+      ['early marker after a next-line character', 'name: impeccable\nversion: 4.8.0\u0085---\nallowed-tools: Bash', unsupported('---')],
+      ['early marker after a line separator', 'name: impeccable\nversion: 4.8.0\u2028---\nallowed-tools: Bash', unsupported('---')],
+      ['early marker after a paragraph separator', 'name: impeccable\nversion: 4.8.0\u2029---\nallowed-tools: Bash', unsupported('---')],
     ]) rejects(release(frontmatter(lines)), message, name);
 
     for (const [name, lines] of [
@@ -85,6 +90,19 @@ for (const [label, release] of Object.entries(packages)) {
     assert.doesNotThrow(() => buildCandidate(release(skill => `${skill}\nDone! Run \`git branch\`, not \`!important\`.\n\n\`\`\`sh\n! git diff --quiet\n\`\`\`\n`)));
   });
 }
+
+// In a build, the skill identity check stops most of these first, so the gate is called directly.
+test('the frontmatter gate itself refuses a missing or unclosed block', () => {
+  const gate = text => () => requireFrontmatterKeys([file('SKILL.md', text)], ['name'], 'Codex');
+  assert.doesNotThrow(gate('---\nname: impeccable\n---\n'));
+  for (const [name, text] of [
+    ['empty file', ''],
+    ['no block', '# Impeccable\n'],
+    ['text above the block', '# Impeccable\n---\nname: impeccable\n---\n'],
+    ['unclosed block', '---\nname: impeccable\n'],
+    ['longer closing marker', '---\nname: impeccable\n----\n'],
+  ]) assert.throws(gate(text), { message: 'Codex SKILL.md needs a frontmatter block between two --- lines.' }, name);
+});
 
 test('the load-time command check covers every packaged markdown file', () => {
   const command = 'Now !`date`\n';

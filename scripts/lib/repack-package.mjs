@@ -27,7 +27,7 @@ export function sourcePins(pin, policy) {
   if (new Set(pins.map(record => record.path)).size !== pins.length) fail('Duplicate source pin.');
   // An older policy pins the copied skill content. Ignoring those pins would let
   // them look enforced, so the policy must drop them.
-  const copied = pins.map(record => record.path).filter(path => path.startsWith(SKILL_SOURCE_PREFIX));
+  const copied = (policy?.claude?.sourceFiles ?? []).map(record => record.path).filter(path => path.startsWith(SKILL_SOURCE_PREFIX));
   if (copied.length) fail(`Claude enrollment must not pin copied skill content; remove these entries from policy.claude.sourceFiles: ${copied.sort().join(', ')}`);
   return pins;
 }

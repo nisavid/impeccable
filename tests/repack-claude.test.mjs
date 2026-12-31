@@ -278,6 +278,19 @@ test('refuses a policy that pins copied skill content and names every pin to rem
   assert.throws(() => buildCandidate(rebind(input)), { message: 'Claude enrollment must not pin copied skill content; remove these entries from policy.claude.sourceFiles: plugin/skills/impeccable/SKILL.md, plugin/skills/impeccable/reference/guide.md' });
 });
 
+test('refuses a skill path in the pin as an unsupported source, with or without a Claude enrollment', () => {
+  for (const claude of [true, false]) {
+    const input = fixture(undefined, [], { claude });
+    const entry = { path: 'plugin/skills/impeccable/SKILL.md', mode: 0o644, bytes: Buffer.from(claudePluginSkill) };
+    input.sources = [...input.sources.filter(other => other.path !== entry.path), entry];
+    input.pin.sourceFiles.push({ path: entry.path, mode: entry.mode, sha256: sha256(entry.bytes) });
+    rebind(input);
+    const message = 'Unsupported supplemental source layout.';
+    assert.throws(() => buildCandidate(input), { message }, `claude: ${claude}`);
+    assert.throws(() => checkEnrollment(input), { message }, `claude: ${claude}`);
+  }
+});
+
 test('no change to the staged plugin tree changes what a build puts out', t => {
   const input = fixture();
   const clean = buildCandidate(input);

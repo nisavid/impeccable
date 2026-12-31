@@ -11,11 +11,13 @@ const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/;
 // The top-level frontmatter keys, in file order. This reads lines, not YAML, so
 // it refuses every column-0 form that is not a plain key.
 function frontmatterKeys(text, label) {
-  const lines = text.split(LINE_BREAK);
+  // The two markers are found on LF and CRLF lines only. A --- after any other
+  // break must not end the block and hide the keys under it.
+  const lines = text.split(/\r?\n/);
   const end = lines.findIndex((line, index) => index > 0 && line.startsWith('---'));
   if (lines[0] !== '---' || lines[end] !== '---') fail(`${label} SKILL.md needs a frontmatter block between two --- lines.`);
   // YAML indents only with spaces, and a tab cannot start a key.
-  return lines.slice(1, end).filter(line => /^[^ \t]/.test(line)).map(line => {
+  return lines.slice(1, end).flatMap(line => line.split(LINE_BREAK)).filter(line => /^[^ \t]/.test(line)).map(line => {
     const key = /^([A-Za-z][A-Za-z0-9_-]*):/.exec(line)?.[1];
     if (!key) fail(`Unsupported ${label} SKILL.md frontmatter line: ${line}`);
     return key;
