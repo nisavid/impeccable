@@ -549,6 +549,105 @@ describe('walk page helpers', () => {
   });
 });
 
+describe('walk consent rules', () => {
+  // Catches exponential backtracking in ACKNOWLEDGE_PATTERNS[0] (nisavid/impeccable#46): labels just under the 300-char
+  // BUTTON_NEVER_MATCH_PATTERNS cutoff reach the regex and stall the walk if `de cookies`/`des cookies` match two ways.
+  it('classifies long crafted close-banner button labels without exponential backtracking', () => {
+    const consentRules = readFileSync(path.join(ROOT, 'extension/walks/consent-rules.js'), 'utf8');
+    class HTMLElement {}
+    class HTMLInputElement extends HTMLElement {}
+    class ShadowRoot {}
+    const button = Object.assign(new HTMLElement(), {
+      tagName: 'BUTTON',
+      innerText: '',
+      parentNode: null,
+      parentElement: null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 40, width: 100, height: 40 }),
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      checkVisibility: () => true,
+      querySelectorAll: () => [],
+      contains: (el) => el === button,
+      getRootNode: () => doc,
+    });
+    const popup = Object.assign(new HTMLElement(), {
+      tagName: 'DIV',
+      innerText: '',
+      parentNode: null,
+      parentElement: null,
+      children: [button],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200 }),
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      checkVisibility: () => true,
+      querySelectorAll: () => [button],
+      contains: (el) => el === popup || el === button,
+      getRootNode: () => doc,
+    });
+    button.parentNode = button.parentElement = popup;
+    const doc = {
+      body: popup,
+      documentElement: popup,
+      defaultView: null,
+      cookie: '',
+      readyState: 'complete',
+      addEventListener: () => {},
+      querySelectorAll: () => [],
+      createTreeWalker: () => {
+        let done = false;
+        return { nextNode: () => (done ? null : ((done = true), popup)) };
+      },
+    };
+    const win = {
+      document: doc,
+      location: { href: 'https://example.test/' },
+      innerWidth: 1280,
+      innerHeight: 800,
+      performance,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      console: { warn: () => {} },
+      autoconsentReceiveMessage: () => {},
+      HTMLElement,
+      HTMLInputElement,
+      ShadowRoot,
+      NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'fixed', overflow: 'visible' }),
+      addEventListener: () => {},
+    };
+    win.window = win.globalThis = win.self = win.top = win.parent = win;
+    doc.defaultView = win;
+    vm.runInNewContext(consentRules, win);
+
+    const classify = (label) => {
+      button.innerText = label;
+      popup.innerText = `We use cookies on this site.\n${label}`;
+      const started = performance.now();
+      const popups = win.autoconsentHeuristics.getPotentialPopups();
+      return { ms: performance.now() - started, kind: popups[0]?.buttons[0]?.regexClassification };
+    };
+
+    for (const [label, expected] of [
+      ['Close this banner', 'acknowledge'],
+      ['Fermer le bandeau des cookies', 'acknowledge'],
+      ['Cerrar banner de cookies', 'acknowledge'],
+      ['Agree and close', 'accept'],
+    ]) {
+      assert.equal(classify(label).kind, expected, label);
+    }
+
+    for (const crafted of [
+      `close${' de cookies'.repeat(26)}!`,
+      `close${' des cookies'.repeat(24)}!`,
+    ]) {
+      assert.ok(crafted.length < 300, 'stays under BUTTON_NEVER_MATCH_PATTERNS cutoff');
+      const { ms, kind } = classify(crafted);
+      assert.equal(kind, 'other');
+      assert.ok(ms < 200, `classification took ${ms.toFixed(1)}ms on a ${crafted.length}-char label`);
+    }
+  });
+});
+
 describe('walk mark on our pages', () => {
   it('writes the extension version, which the app takes as current (0.2.0 or later)', () => {
     const root = { dataset: {} };
