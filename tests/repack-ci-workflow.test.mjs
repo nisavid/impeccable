@@ -11,13 +11,31 @@ const workflow = read('fork-repack-tests.yml');
 
 // The lines nested under a key, up to the next line at the key's indent or less.
 function block(text, key, indent = 0) {
-  const lines = text.split('\n');
+  const lines = text.split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
   const start = lines.findIndex(line => line === `${' '.repeat(indent)}${key}:`);
   assert.notEqual(start, -1, `missing ${key}`);
   const rest = lines.slice(start + 1);
-  const end = rest.findIndex(line => line.trim() && line.search(/\S/) <= indent);
-  return rest.slice(0, end === -1 ? rest.length : end).filter(line => line.trim() && !line.trim().startsWith('#'));
+  const end = rest.findIndex(line => line.search(/\S/) <= indent);
+  return rest.slice(0, end === -1 ? rest.length : end);
 }
+
+// The suite job's steps, whole: an empty workspace runs no test and still
+// succeeds. A pattern stands for a pinned action, which Dependabot moves.
+const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40} # v\\d+\\.\\d+\\.\\d+$`);
+const suiteSteps = [
+  '    steps:',
+  '      - name: Checkout repository',
+  pinned('checkout'),
+  '        with:',
+  '          persist-credentials: false',
+  '      - name: Setup Node',
+  pinned('setup-node'),
+  '        with:',
+  '          node-version: 24',
+  '          package-manager-cache: false',
+  '      - name: Run repack tests',
+  '        run: node --test --test-timeout=180000 tests/repack*.test.mjs',
+];
 
 // A step or job can be skipped, or run other than as written, and still report
 // success. The one condition allowed is the one that keeps the gate running.
@@ -26,7 +44,10 @@ function assertRunsAsWritten(text) {
   assert.deepEqual(keyed('if'), ['    if: always()']);
   assert.ok(block(text, 'repack-gate', 2).includes('    if: always()'), 'the condition belongs to the gate job');
   assert.deepEqual(keyed('shell|working-directory|defaults|continue-on-error'), []);
-  assert.ok(block(text, 'repack-tests', 2).includes('        run: node --test --test-timeout=180000 tests/repack*.test.mjs'), 'the suite step is missing');
+  const job = block(text, 'repack-tests', 2);
+  const steps = job.slice(job.indexOf('    steps:'));
+  assert.equal(steps.length, suiteSteps.length, 'the suite job has other steps');
+  suiteSteps.forEach((line, index) => (line instanceof RegExp ? assert.match : assert.equal)(steps[index], line));
 }
 
 const jobNames = text => block(text, 'jobs').filter(line => /^ {2}\S/.test(line)).map(line => line.trim().replace(/:$/, ''));
@@ -52,7 +73,7 @@ test('runs the repack suites on GitHub-hosted runners', () => {
 test('ends in one gate that always runs, needs every other job, and has its own name', () => {
   const others = jobNames(workflow).filter(name => name !== 'repack-gate');
   assert.ok(gate.includes(`    needs: [${others.join(', ')}]`));
-  assert.ok(!gate.some(line => /^ {4}(name|continue-on-error):/.test(line)), 'the check is named by the job id');
+  assert.ok(!gate.some(line => /^ {4}name:/.test(line)), 'the check is named by the job id');
   assert.ok(!jobNames(read('ci.yml')).includes('repack-gate'));
 });
 
@@ -60,25 +81,36 @@ test('skips, redirects, or forgives no step', () => {
   assertRunsAsWritten(workflow);
   const suite = '      - name: Run repack tests\n';
   const gateStep = '      - name: Require every needed job to succeed\n';
+  const run = '        run: node --test --test-timeout=180000 tests/repack*.test.mjs\n';
+  const checkout = `${workflow.match(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
+  const option = '          persist-credentials: false\n';
   const mutations = {
-    'if on the suite step': [suite, `${suite}        if: false\n`],
-    'if opening a step': [suite, '      - if: false\n        name: Run repack tests\n'],
-    'if on the gate step': [gateStep, `${gateStep}        if: false\n`],
-    'if on the suite job': ['  repack-tests:\n', '  repack-tests:\n    if: false\n'],
-    'quoted if': [suite, `${suite}        "if": false\n`],
-    'if moved off the gate job': ['    needs: [repack-tests]\n    if: always()\n', '    needs: [repack-tests]\n'],
-    'shell on the suite step': [suite, `${suite}        shell: true {0}\n`],
-    'shell on the gate step': [gateStep, `${gateStep}        shell: true {0}\n`],
-    'working-directory on the suite step': [suite, `${suite}        working-directory: docs\n`],
-    'workflow defaults': ['jobs:\n', 'defaults:\n  run:\n    shell: true {0}\njobs:\n'],
-    'flow-style defaults': ['  repack-tests:\n', '  repack-tests:\n    defaults: { run: { working-directory: docs } }\n'],
-    'continue-on-error on the suite step': [suite, `${suite}        continue-on-error: true\n`],
-    'continue-on-error on the suite job': ['  repack-tests:\n', '  repack-tests:\n    continue-on-error: true\n'],
-    'suite command commented out': ['        run: node --test', '        # run: node --test'],
+    'if on the suite step': [[suite, `${suite}        if: false\n`]],
+    'if opening a step': [[suite, '      - if: false\n        name: Run repack tests\n']],
+    'if on the gate step': [[gateStep, `${gateStep}        if: false\n`]],
+    'if on the suite job': [['  repack-tests:\n', '  repack-tests:\n    if: false\n']],
+    'quoted if': [[suite, `${suite}        "if": false\n`]],
+    'if moved off the gate job': [['    needs: [repack-tests]\n    if: always()\n', '    needs: [repack-tests]\n'], ['  repack-tests:\n', '  repack-tests:\n    if: always()\n']],
+    'shell on the suite step': [[suite, `${suite}        shell: true {0}\n`]],
+    'shell on the gate step': [[gateStep, `${gateStep}        shell: true {0}\n`]],
+    'working-directory on the suite step': [[suite, `${suite}        working-directory: docs\n`]],
+    'workflow defaults': [['jobs:\n', 'defaults:\n  run:\n    shell: true {0}\njobs:\n']],
+    'flow-style defaults': [['  repack-tests:\n', '  repack-tests:\n    defaults: { run: { working-directory: docs } }\n']],
+    'continue-on-error on the suite step': [[suite, `${suite}        continue-on-error: true\n`]],
+    'continue-on-error on the suite job': [['  repack-tests:\n', '  repack-tests:\n    continue-on-error: true\n']],
+    'suite command commented out': [['        run: node --test', '        # run: node --test']],
+    'checkout deleted': [[checkout, '']],
+    'checkout after the suite step': [[checkout, ''], [run, `${run}\n${checkout}`]],
+    'checkout into another directory': [[option, `${option}          path: elsewhere\n`]],
+    'sparse checkout': [[option, `${option}          sparse-checkout: docs\n`]],
+    'suite command continued with || true': [[run, `${run}          || true\n`]],
   };
-  for (const [name, [from, to]] of Object.entries(mutations)) {
-    assert.ok(workflow.includes(from), `${name}: nothing to change`);
-    assert.throws(() => assertRunsAsWritten(workflow.replace(from, to)), assert.AssertionError, `${name} passed`);
+  for (const [name, edits] of Object.entries(mutations)) {
+    const mutated = edits.reduce((text, [from, to]) => {
+      assert.ok(text.includes(from), `${name}: nothing to change`);
+      return text.replace(from, () => to);
+    }, workflow);
+    assert.throws(() => assertRunsAsWritten(mutated), assert.AssertionError, `${name} passed`);
   }
 });
 
