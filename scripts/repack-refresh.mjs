@@ -203,7 +203,7 @@ function report(record) {
 
 // The checkout must hold exactly the revision that the record names.
 function executingRevision() {
-  const git = (...args) => execFileSync('git', ['-C', repositoryRoot, ...args], { encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', ['-C', repositoryRoot, ...args], { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim();
   if (git('status', '--porcelain', '--', 'scripts', 'repack-enrollment')) throw new Error('scripts/ or repack-enrollment/ differs from the checked-out commit.');
   return git('rev-parse', 'HEAD');
 }
