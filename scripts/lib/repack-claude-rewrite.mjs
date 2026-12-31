@@ -5,7 +5,8 @@
 // must not import upstream's modules or read any file.
 //
 // One upstream step is left out on purpose: upstream strips `allowed-tools` from
-// the SKILL.md frontmatter, and the builder refuses a SKILL.md that declares it.
+// the SKILL.md frontmatter. Here it stays, so the builder's check of the
+// frontmatter keys sees it.
 //
 // Every replacement is a function, so no `$` in it is read as a pattern.
 export const PROJECT_SCRIPTS = '.claude/skills/impeccable/scripts';

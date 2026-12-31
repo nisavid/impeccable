@@ -5,6 +5,7 @@ import { allocateVersion, parseStableVersion } from './repack-version.mjs';
 import { checkedFile, digest, fail, FORK_REPOSITORY_URL, hash, inputsDigest, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 import { buildClaudePackage } from './repack-claude.mjs';
 import { needsReviewedPin, SKILL_SOURCE_PREFIX } from './repack-claude-review.mjs';
+import { requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
 export { jsonBytes };
 function commit(value) {
@@ -36,6 +37,9 @@ export function verifyInputs({ universal, signature, sources, pin, policy, proce
   if (pin?.schema !== 1 || policy?.schema !== 1 || pin.repository !== policy.repository || pin.repository !== 'pbakaus/impeccable') fail('Unsupported publisher or input schema.');
   if (typeof policy.license !== 'string' || !policy.license || !/^[a-z0-9-]{1,64}$/.test(policy.keyId)) fail('Accepted license and signing identity are required.');
   parseStableVersion(pin.version);
+  // The upstream release whose text the last review read. The next review starts there.
+  if (typeof policy.reviewedUpstreamVersion !== 'string') fail('The policy must name the upstream version it was reviewed at, as reviewedUpstreamVersion.');
+  parseStableVersion(policy.reviewedUpstreamVersion);
   if (pin.tag !== `skill-v${pin.version}` || !Number.isSafeInteger(pin.releaseId) || pin.releaseId <= 0) fail('Pinned release tag or identity disagrees.');
   commit(pin.tagObject); commit(pin.commit); commit(procedureRevision);
   if (!Array.isArray(pin.assets) || pin.assets.length !== 2 || new Set(pin.assets.map(asset => asset.id)).size !== 2) fail('Expected exact signed asset inventory.');
@@ -152,6 +156,7 @@ function validateSkill(skill, policy) {
   if (![policy.requiredSkillFiles, policy.executableFiles, policy.runtimeFiles, policy.runtimeOrigins].every(Array.isArray)) fail('Complete upstream capability enrollment required.');
   for (const name of [...REQUIRED_SKILL_FILES, ...policy.requiredSkillFiles]) checkedFile(files, safePath(name));
   requireSkillIdentity(skill);
+  requireFrontmatterKeys(skill, policy.skillFrontmatterKeys, 'Codex');
   const executables = skill.filter(file => file.mode & 0o111).map(file => file.name).sort();
   same(executables, [...policy.executableFiles].sort(), 'Upstream executable inventory changed; review capabilities.');
   const runtime = skill.filter(file => isRuntimeFile(file.name));
@@ -211,6 +216,7 @@ function assembleCandidate(input) {
   payload.push({ name: 'assets/icon.png', mode: 0o644, bytes: checkedFile(sourceMap, 'scripts/lib/assets/plugin-icon.png').bytes });
   for (const license of policy.licenseFiles) payload.push({ ...checkedFile(sourceMap, license.name) });
   for (const [name, value] of [['plugin.json', root], ['.codex-plugin/plugin.json', overlay], ['hooks/hooks.json', hooks]]) payload.push({ name, mode: 0o644, bytes: jsonBytes(value) });
+  requireNoLoadTimeCommands(payload, 'Codex');
   const allocation = reservation && { version, upstream: pin.version, advance: reservation.advance ?? false, exposureInventorySha256: reservation.exposureInventorySha256, exposedVersions: [...new Set(reservation.exposureInventory.records.map(record => record.version))].sort() };
   const reservationSha256 = reservation && hash(jsonBytes(reservation));
   const provenance = { schema: 1, upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: hash(jsonBytes(policy)), signature, capabilities, observedEngine, transformations: [

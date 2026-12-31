@@ -1,7 +1,8 @@
 import { safePath } from './repack-zip.mjs';
-import { checkedFile, fail, FORK_REPOSITORY_URL, hash, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, skillFrontmatter, validateSupportLinks } from './repack-common.mjs';
+import { checkedFile, fail, FORK_REPOSITORY_URL, hash, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 import { AGENT_SOURCE_PREFIX, HOOKS_SOURCE, needsReviewedPin, SKILL_SOURCE_PREFIX } from './repack-claude-review.mjs';
 import { PROJECT_SCRIPTS, rewriteAgentMarkdown, rewriteSkillMarkdown } from './repack-claude-rewrite.mjs';
+import { requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
 // Catalog identity for the Claude marketplace snapshot. A distinct name keeps
 // the fork's catalog beside upstream's `impeccable` marketplace in one client
@@ -16,7 +17,7 @@ const PLUGIN_LAUNCHER = '${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impecca
 const PLUGIN_WINDOWS_LAUNCHER = '$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd';
 const HOOKS_SOURCE_PREFIX = 'plugin/hooks/';
 
-const ENROLLMENT_KEYS = ['agentsPrefix', 'excludedSourcePaths', 'hooks', 'projectHooksPath', 'skillPrefix', 'sourceFiles'];
+const ENROLLMENT_KEYS = ['agentsPrefix', 'excludedSourcePaths', 'hooks', 'projectHooksPath', 'skillFrontmatterKeys', 'skillPrefix', 'sourceFiles'];
 
 function requireEnrollment(claude) {
   if (!claude || typeof claude !== 'object' || Object.keys(claude).sort().join() !== ENROLLMENT_KEYS.join() ||
@@ -165,13 +166,6 @@ function claudeHooks(archiveFiles, claude, pin) {
 
 const sortedNames = files => files.map(file => file.name).sort();
 
-// A skill that declares `allowed-tools` grants tool use ahead of time, so it gets
-// a review. The match is loose: any mention in the frontmatter stops the build.
-function requireNoToolGrant(skill) {
-  const { bytes } = skill.find(file => file.name === 'SKILL.md');
-  if (/(?<!dis)allowed-tools/i.test(skillFrontmatter(bytes.toString('utf8')))) fail('Signed Claude SKILL.md declares allowed-tools; review the tool grant.');
-}
-
 // The Codex skill nests its own subagents under agents/; the Claude plugin
 // ships agents at its root instead, so that folder is Codex-only. Everything
 // else in the enrolled runtime, executable, and required inventories applies
@@ -198,7 +192,7 @@ export function buildClaudePackage({ archive, codexSkill, policy, pins: pinList,
   const agents = buildFromSignedCopy(archive, claude.agentsPrefix, AGENT_SOURCE_PREFIX, rewriteAgentMarkdown);
   if (agents.some(file => file.name.includes('/'))) fail('Unexpected nested Claude agent path.');
   requireSkillIdentity(skill);
-  requireNoToolGrant(skill);
+  requireFrontmatterKeys(skill, claude.skillFrontmatterKeys, 'Claude');
   requireStagedEquality([...skill, ...agents], pluginListing, pluginFiles);
   requireReviewedPins([...skill, ...agents], pins.reviewed);
   requireEnrolledRuntime(skill, codexSkill, policy);
@@ -230,6 +224,7 @@ export function buildClaudePackage({ archive, codexSkill, policy, pins: pinList,
     safePath(file.name);
     if (file.name.endsWith('.md') && file.bytes.toString('utf8').includes(PROJECT_SCRIPTS)) fail(`Claude package references the project-relative skill path: ${file.name}`);
   }
+  requireNoLoadTimeCommands(payload, 'Claude');
   const files = payload.map(({ name, mode, bytes }) => ({ name, mode, bytes }));
   const release = {
     schema: 1,

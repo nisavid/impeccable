@@ -43,12 +43,10 @@ export const isRuntimeFile = name => name.startsWith('scripts/') || name.startsW
 // file with an executable bit.
 export const isGatedFile = file => isRuntimeFile(file.name) || (file.mode & 0o111) !== 0;
 
-// The text between the opening and closing `---` lines, or '' without both.
-export const skillFrontmatter = text => /^---\r?\n([\s\S]*?)(?<=\n)---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? '';
-
 export function requireSkillIdentity(skill) {
   const files = new Map(skill.map(file => [file.name, file]));
-  const frontmatter = skillFrontmatter(checkedFile(files, 'SKILL.md').bytes.toString('utf8'));
+  const skillText = checkedFile(files, 'SKILL.md').bytes.toString('utf8');
+  const frontmatter = /^---\r?\n([\s\S]*?)(?<=\n)---[ \t]*(?:\r?\n|$)/.exec(skillText)?.[1] ?? '';
   const names = [...frontmatter.matchAll(/^name:[ \t]*(.*)$/gm)];
   if (names.length !== 1 || names[0][1].trim() !== 'impeccable') fail('Unexpected upstream skill identity.');
   if (skill.some(file => file.name !== 'SKILL.md' && file.name.endsWith('/SKILL.md'))) fail('Unexpected nested skill.');

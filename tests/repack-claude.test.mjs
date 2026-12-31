@@ -269,17 +269,6 @@ test('a release that changes a reviewed Claude surface stops under the earlier p
   }
 });
 
-test('refuses a signed SKILL.md that declares allowed-tools', () => {
-  const declared = lines => claudeProjectSkill.replace('version: 4.8.0\n', `version: 4.8.0\n${lines}`);
-  for (const lines of ['allowed-tools:\n  - Bash(.claude/skills/impeccable/scripts/impeccable *)\n', 'allowed-tools: Bash\n', '"allowed-tools": [Bash]\n', 'Allowed-Tools : Bash\n']) {
-    // Upstream strips the key from its plugin copy, so the staged file does not show it.
-    assert.throws(() => buildCandidate(release(claudeSkillFile('SKILL.md', declared(lines), { staged: claudePluginSkill }))), { message: 'Signed Claude SKILL.md declares allowed-tools; review the tool grant.' }, lines);
-  }
-  // The skill's prose may name the key, and `disallowed-tools` grants nothing.
-  const prose = '\nThe `allowed-tools` key grants tool use.\n';
-  assert.doesNotThrow(() => buildCandidate(release(claudeSkillFile('SKILL.md', declared('disallowed-tools: Bash\n') + prose, { staged: claudePluginSkill.replace('version: 4.8.0\n', 'version: 4.8.0\ndisallowed-tools: Bash\n') + prose }))));
-});
-
 test('refuses a policy that pins copied skill content and names every pin to remove', () => {
   const input = fixture();
   for (const name of ['reference/guide.md', 'SKILL.md']) {

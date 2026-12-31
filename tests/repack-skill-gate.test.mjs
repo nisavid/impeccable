@@ -1,0 +1,128 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildCandidate, checkEnrollment } from '../scripts/lib/repack-package.mjs';
+import { requireNoLoadTimeCommands } from '../scripts/lib/repack-skill-gate.mjs';
+import { claudePluginSkill, claudeProjectSkill, claudeSkillFile, file, fixture, json, rebind, repin } from './lib/repack-fixture.mjs';
+import { sha256 } from '../scripts/repack.mjs';
+
+const keys = generateKeyPairSync('ed25519');
+const codexSkill = '---\nname: impeccable\nversion: 4.8.0\n---\nRead [guide](reference/guide.md).\n';
+// Applies one text change to the SKILL.md of one package and leaves the other's alone.
+const packages = {
+  Codex: change => fixture(skills => { skills[0] = file('SKILL.md', change(codexSkill)); }, [], { keys }),
+  Claude: change => fixture(undefined, [], { keys, changeClaude: claudeSkillFile('SKILL.md', change(claudeProjectSkill), { staged: change(claudePluginSkill) }) }),
+};
+const enrollment = { Codex: policy => policy, Claude: policy => policy.claude };
+const frontmatter = lines => text => text.replace(/^---\n[\s\S]*?\n---\n/, () => `---\n${lines}\n---\n`);
+
+function rejects(input, message, label) {
+  assert.throws(() => buildCandidate(input), { message }, label);
+  assert.throws(() => checkEnrollment(input), { message }, label);
+}
+
+for (const [label, release] of Object.entries(packages)) {
+  test(`${label} SKILL.md frontmatter keys must equal the enrolled ones`, () => {
+    const reviewed = release(text => text);
+    const differ = found => `${label} SKILL.md frontmatter keys differ from the enrolled ones; review the change. Found: ${found}`;
+    const unsupported = line => `Unsupported ${label} SKILL.md frontmatter line: ${line}`;
+    for (const [name, lines, message] of [
+      ['new key', 'name: impeccable\nversion: 4.8.0\nallowed-tools: Bash', differ('allowed-tools, name, version')],
+      ['new key with a nested value', 'name: impeccable\nversion: 4.8.0\nhooks:\n  Stop: []', differ('hooks, name, version')],
+      ['removed key', 'name: impeccable', differ('name')],
+      ['repeated key', 'name: impeccable\nversion: 4.8.0\nversion: 4.8.1', differ('name, version, version')],
+      ['quoted key', 'name: impeccable\nversion: 4.8.0\n"allowed-tools": Bash', unsupported('"allowed-tools": Bash')],
+      ['comment', 'name: impeccable\nversion: 4.8.0\n# note', unsupported('# note')],
+      ['explicit key', 'name: impeccable\nversion: 4.8.0\n? allowed-tools\n: Bash', unsupported('? allowed-tools')],
+      ['flow mapping', 'name: impeccable\nversion: 4.8.0\n{allowed-tools: Bash}', unsupported('{allowed-tools: Bash}')],
+      ['document end marker', 'name: impeccable\nversion: 4.8.0\n...', unsupported('...')],
+      ['space before the colon', 'name: impeccable\nversion: 4.8.0\nallowed-tools : Bash', unsupported('allowed-tools : Bash')],
+      ['key after a no-break space', 'name: impeccable\nversion: 4.8.0\n\u00a0allowed-tools: Bash', unsupported('\u00a0allowed-tools: Bash')],
+      ['key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\rallowed-tools: Bash', differ('allowed-tools, name, version')],
+      ['key after a line separator', 'name: impeccable\nversion: 4.8.0\u2028allowed-tools: Bash', differ('allowed-tools, name, version')],
+    ]) rejects(release(frontmatter(lines)), message, name);
+
+    for (const [name, lines] of [
+      ['changed version', 'name: impeccable\nversion: 4.8.1'],
+      ['other order, nested lines, and blank lines', 'version: >-\n  4.8.1\n  allowed-tools\n\nname: impeccable'],
+    ]) {
+      const input = release(frontmatter(lines));
+      assert.deepEqual(json(input.policy), json(reviewed.policy), name);
+      assert.doesNotThrow(() => buildCandidate(input), name);
+    }
+    // Prose under the block may name any key.
+    assert.doesNotThrow(() => buildCandidate(release(text => `${text}\nallowed-tools: this grants tools.\n`)));
+    // CRLF lines are read like LF ones.
+    assert.doesNotThrow(() => buildCandidate(release(text => text.replaceAll('\n', '\r\n'))));
+  });
+
+  test(`${label} SKILL.md needs a frontmatter block that ends in a plain marker`, () => {
+    const block = `${label} SKILL.md needs a frontmatter block between two --- lines.`;
+    // A trailing space passes the skill identity check, so this gate refuses it.
+    rejects(release(text => text.replace('\n---\n', '\n--- \n')), block);
+    for (const change of [text => text.replace(/^---\n[\s\S]*?\n---\n/, ''), text => text.replace('\n---\n', '\n'), text => `\ufeff${text}`]) {
+      rejects(release(change), 'Unexpected upstream skill identity.');
+    }
+  });
+
+  test(`${label} package needs its enrolled frontmatter keys`, () => {
+    for (const value of [undefined, [], 'name', [1]]) {
+      const input = release(text => text);
+      enrollment[label](input.policy).skillFrontmatterKeys = value;
+      assert.throws(() => buildCandidate(rebind(input)), { message: `Enrolled ${label} skillFrontmatterKeys are required.` });
+    }
+    const input = release(text => text);
+    delete enrollment[label](input.policy).skillFrontmatterKeys;
+    assert.throws(() => buildCandidate(rebind(input)), /skillFrontmatterKeys are required|Complete Claude enrollment required/);
+  });
+
+  test(`${label} package markdown may not hold a command that runs at load time`, () => {
+    for (const text of ['Branch: !`git branch`', '```!\ngit status\n```', '~~~!\ngit status\n~~~', '````!\ngit status\n````', '- ``` !\n  git status\n  ```']) {
+      rejects(release(skill => `${skill}\n${text}\n`), `${label} package markdown holds a command that runs when the skill loads: skills/impeccable/SKILL.md`, text);
+    }
+    assert.doesNotThrow(() => buildCandidate(release(skill => `${skill}\nDone! Run \`git branch\`, not \`!important\`.\n\n\`\`\`sh\n! git diff --quiet\n\`\`\`\n`)));
+  });
+}
+
+test('the load-time command check covers every packaged markdown file', () => {
+  const command = 'Now !`date`\n';
+  const message = (label, name) => ({ message: `${label} package markdown holds a command that runs when the skill loads: ${name}` });
+  const claudeOnly = fixture(undefined, [], { changeClaude: claudeSkillFile('reference/guide.md', command) });
+  assert.throws(() => buildCandidate(claudeOnly), message('Claude', 'skills/impeccable/reference/guide.md'));
+  const agent = fixture(undefined, [], { changeClaude: ({ archive, sources }) => {
+    archive.agents[0].bytes = Buffer.from(command);
+    sources.find(entry => entry.name === 'plugin/agents/impeccable-documenter.md').bytes = Buffer.from(command);
+  } });
+  assert.throws(() => buildCandidate(agent), message('Claude', 'agents/impeccable-documenter.md'));
+  const reference = fixture(skills => { skills.find(entry => entry.name === 'reference/guide.md').bytes = Buffer.from(command); }, [], { claude: false });
+  assert.throws(() => buildCandidate(reference), message('Codex', 'skills/impeccable/reference/guide.md'));
+  const notice = repin(fixture(), 'NOTICE.md', { bytes: command });
+  notice.policy.licenseFiles.find(entry => entry.name === 'NOTICE.md').sha256 = sha256(command);
+  assert.throws(() => buildCandidate(rebind(notice)), message('Codex', 'NOTICE.md'));
+});
+
+test('the policy names the upstream release it was reviewed at', () => {
+  const missing = fixture();
+  delete missing.policy.reviewedUpstreamVersion;
+  assert.throws(() => buildCandidate(rebind(missing)), /reviewedUpstreamVersion/);
+  const malformed = fixture();
+  malformed.policy.reviewedUpstreamVersion = 'skill-v4.8.0';
+  assert.throws(() => buildCandidate(rebind(malformed)));
+  // A policy reviewed at an earlier release still builds a later one.
+  const earlier = fixture();
+  earlier.policy.reviewedUpstreamVersion = '4.7.9';
+  assert.doesNotThrow(() => buildCandidate(rebind(earlier)));
+});
+
+// Fails at a source sync if upstream starts to use a load-time command.
+test('this repository\'s own packaged markdown holds no load-time command', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  for (const directory of ['.claude/skills/impeccable', '.claude/agents', 'plugin/skills/impeccable', 'plugin/agents']) {
+    const files = readdirSync(path.join(root, directory), { recursive: true }).map(String).filter(name => name.endsWith('.md')).map(name => ({ name: `${directory}/${name}`, bytes: readFileSync(path.join(root, directory, name)) }));
+    assert.ok(files.length > 0, directory);
+    requireNoLoadTimeCommands(files, 'Source');
+  }
+});

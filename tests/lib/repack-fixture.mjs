@@ -92,7 +92,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
   const sources = [file('LICENSE', 'Apache fixture\n'), file('NOTICE.md', 'Attribution fixture\n'), file('.claude-plugin/plugin.json', json(manifest)), file('scripts/lib/assets/plugin-icon.png', 'icon')];
   const asset = (id, name, bytes) => ({ id, name, size: bytes.length, sha256: sha256(bytes) });
   const pin = { schema: 1, repository: 'pbakaus/impeccable', version: '4.8.0', releaseId: 101, tag: 'skill-v4.8.0', tagObject: 'a'.repeat(40), commit: 'b'.repeat(40), assets: [asset(1, 'universal.zip', universal), asset(2, 'universal.zip.sig.json', signature)], sourceFiles: sources.map(f => ({ path: f.name, mode: f.mode, sha256: sha256(f.bytes) })) };
-  const policy = { schema: 1, repository: 'pbakaus/impeccable', keyId: 'enrolled', publicKey: publicKeyHex(publicKey), license: 'Apache-2.0', skillPrefix: '.codex/skills/impeccable/', projectHooksPath: '.codex/hooks.json', projectSkillPath: '.codex/skills/impeccable', hooks, licenseFiles: sources.slice(0, 2).map(f => ({ name: f.name, sha256: sha256(f.bytes) })), requiredSkillFiles: ['SKILL.md', 'scripts/impeccable', 'scripts/impeccable.cmd', 'scripts/VERSION'], executableFiles: ['scripts/impeccable'], runtimeFiles: ['agents/impeccable_documenter.toml', 'scripts/VERSION', 'scripts/engine-checksums.txt', 'scripts/impeccable', 'scripts/impeccable.cmd'], runtimeOrigins };
+  const policy = { schema: 1, repository: 'pbakaus/impeccable', keyId: 'enrolled', publicKey: publicKeyHex(publicKey), license: 'Apache-2.0', reviewedUpstreamVersion: '4.8.0', skillFrontmatterKeys: ['name', 'version'], skillPrefix: '.codex/skills/impeccable/', projectHooksPath: '.codex/hooks.json', projectSkillPath: '.codex/skills/impeccable', hooks, licenseFiles: sources.slice(0, 2).map(f => ({ name: f.name, sha256: sha256(f.bytes) })), requiredSkillFiles: ['SKILL.md', 'scripts/impeccable', 'scripts/impeccable.cmd', 'scripts/VERSION'], executableFiles: ['scripts/impeccable'], runtimeFiles: ['agents/impeccable_documenter.toml', 'scripts/VERSION', 'scripts/engine-checksums.txt', 'scripts/impeccable', 'scripts/impeccable.cmd'], runtimeOrigins };
   policy.runtimeBaseline = {
     capabilities: {
       hookExecution: 'Synthetic hook receives JSON stdin.',
@@ -110,6 +110,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
       skillPrefix: '.claude/skills/impeccable/',
       agentsPrefix: '.claude/agents/',
       projectHooksPath: '.claude/settings.json',
+      skillFrontmatterKeys: ['name', 'version'],
       hooks: JSON.parse(claudeSources.find(entry => entry.name === 'plugin/hooks/hooks.json').bytes),
       sourceFiles: claudeSources.filter(f => isPinned(f.name)).map(f => ({ path: f.name, mode: f.mode, sha256: sha256(f.bytes) })),
       excludedSourcePaths: ['plugin/.claude-plugin/plugin.json', 'plugin/.grok-plugin/plugin.json'],
