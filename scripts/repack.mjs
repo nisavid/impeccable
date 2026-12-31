@@ -221,6 +221,8 @@ export function commitCandidate(filename) {
   const request = readJson(filename);
   const resolve = name => path.resolve(path.dirname(filename), name);
   if (typeof request.buildRequest !== 'string' || typeof request.output !== 'string') throw new Error('Commit request needs buildRequest and output.');
+  // Another type must not silently select the existing-store branch.
+  if (request.createRepository !== undefined && typeof request.createRepository !== 'boolean') throw new Error('createRepository must be true, false, or absent.');
   const input = loadBuildRequest(resolve(request.buildRequest));
   const output = resolve(request.output);
   validateCandidate(input, output);
@@ -229,7 +231,7 @@ export function commitCandidate(filename) {
   if (!files.length) throw new Error('Candidate has no Claude marketplace tree.');
   return commitSnapshot({
     git: request.git, repository: request.repository, hooksDirectory: request.hooksDirectory, objectFormat: request.objectFormat,
-    ref: request.branch, createRepository: request.createRepository === true, files,
+    ref: request.branch, createRepository: request.createRepository, files,
     author: request.author, committer: request.committer, message: request.message,
   });
 }

@@ -6,14 +6,16 @@ import { safePath } from './repack-zip.mjs';
 
 // Turns a validated marketplace tree into one local commit under controlled
 // Git conditions. Every command runs in a cleared environment with system
-// and global configuration excluded, names the repository explicitly, writes
-// objects by plumbing, and never touches an index, a working tree, or HEAD.
+// and global configuration excluded, names the repository explicitly, and
+// writes objects by plumbing. An existing store's index, working tree, and HEAD
+// stay untouched; a store the step creates gets only the HEAD that
+// `init --bare` writes.
 
 const FORMATS = { sha1: 40, sha256: 64 };
 const fail = message => { throw new Error(message); };
 
 export function fencedEnvironment(extra = {}) {
-  return { PATH: '/usr/bin:/bin', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', ...extra };
+  return { PATH: '/usr/bin:/bin', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', ...extra };
 }
 
 function requireAbsolute(value, label) {
@@ -109,18 +111,20 @@ function configKeys(context) {
     .map(line => line.split('\t')).filter(([scope]) => scope !== 'command').map(([, key]) => key.toLowerCase());
 }
 
-// A non-UTF-8 commit encoding makes commit-tree add an `encoding` header that
-// the expected commit does not carry, so it is refused with the other keys.
 export function preflight(context, { ref }) {
   const forbidden = configKeys(context).filter(key => key === 'core.hookspath' || key.startsWith('hook.') || key.startsWith('filter.') ||
-    key === 'user.signingkey' || key.startsWith('gpg.') || key === 'commit.gpgsign' || key === 'i18n.commitencoding');
+    key === 'user.signingkey' || key.startsWith('gpg.') || key === 'commit.gpgsign' ||
+    // A non-UTF-8 value makes commit-tree add an `encoding` header that the
+    // expected commit does not carry.
+    key === 'i18n.commitencoding');
   if (forbidden.length) fail(`Repository configuration must not define hooks, filters, signing, or a commit encoding: ${[...new Set(forbidden)].join(', ')}`);
   const format = text(repo(context, ['rev-parse', '--show-object-format']));
   if (format !== context.objectFormat) fail(`Repository object format is ${format}, expected ${context.objectFormat}.`);
-  for (const name of ['objects/info/alternates', 'objects/info/http-alternates']) {
-    const location = path.resolve('/', text(repo(context, ['rev-parse', '--git-path', name])));
-    if (lstatSync(location, { throwIfNoEntry: false })) fail('Repository object store must not have alternates.');
-  }
+  const present = name => lstatSync(path.resolve('/', text(repo(context, ['rev-parse', '--git-path', name]))), { throwIfNoEntry: false }) !== undefined;
+  if (present('objects/info/alternates') || present('objects/info/http-alternates')) fail('Repository object store must not have alternates.');
+  // The step reads objects with replacement off, but a consumer of the store
+  // may not, so its readback would not show what that consumer resolves.
+  if (present('info/grafts') || text(repo(context, ['for-each-ref', '--count=1', 'refs/replace/']))) fail('Repository must not have replacement refs or a grafts file.');
   const checkedOut = text(repo(context, ['worktree', 'list', '--porcelain'])).split('\n').filter(line => line.startsWith('branch ')).map(line => line.slice(7));
   if (checkedOut.includes(ref)) fail(`Target branch is checked out in a worktree: ${ref}`);
   if (repo(context, ['show-ref', '--verify', '--quiet', ref], { allow: [0, 1] }).status === 0) fail(`Target branch already exists: ${ref}`);
