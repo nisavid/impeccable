@@ -126,10 +126,10 @@ Copied skill text can still steer an agent toward other tools that the person ha
 
 Two checks run on every `check` and `build`:
 
-- **Frontmatter keys.** The top-level keys of each packaged `SKILL.md` must equal the enrolled `skillFrontmatterKeys`. This check does not compare values, so a new version line passes. Inside the block, a line that starts in the first column must be a plain key: a letter, then letters, digits, `_`, or `-`, then a colon. A quoted key, a comment, or any other form there stops the build, as does a missing or unclosed block.
+- **Frontmatter keys.** The top-level keys of each packaged `SKILL.md` must equal the enrolled `skillFrontmatterKeys`. This check does not compare values, so a new version line passes. Inside the block, a line that starts in the first column must be a plain key: a letter, then letters, digits, `_`, or `-`, then a colon. A quoted key, a comment, or any other form there stops the build, as does a missing or unclosed block. A line that starts with a tab counts as starting in the first column and stops the build.
 - **Load-time commands.** No packaged markdown file may contain an exclamation mark directly followed by a backtick, or three backticks or tildes followed by an exclamation mark, with or without spaces between them. Claude Code runs both forms when a skill loads, before the model sees the text.
 
-Changing either `skillFrontmatterKeys` list is a reviewed enrollment. Enrolling `allowed-tools` in the Claude list can never build: the fork's rewrite keeps the key and upstream's strips it, so the built `SKILL.md` cannot equal the staged one. When a release stops for review, also read the copied skill text that changed since `reviewedUpstreamVersion`, which can be older than the last published release. Set `reviewedUpstreamVersion` to the new version in the policy that the review approves.
+Changing either `skillFrontmatterKeys` list is a reviewed enrollment. Enrolling `allowed-tools` in the Claude list does not build: the fork's rewrite keeps the key and upstream's strips it, so the built `SKILL.md` cannot equal the staged one. When a release stops for review, also read the copied skill text that changed since `reviewedUpstreamVersion`, which can be older than the last published release. Set `reviewedUpstreamVersion` to the new version in the policy that the review approves.
 
 ## Enroll the Claude surface
 
