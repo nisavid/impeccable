@@ -226,29 +226,34 @@ gh api -H 'Accept: application/vnd.github.raw+json' \
   | jq '{version: .allocation.version, reservationSha256, policySha256, procedureRevision}'
 ```
 
-   Find the run whose record has that version as its `candidate`, and compare:
+   Compare them with the evidence retained for the
+   [publication commands](../repack-publication-commands.md): the request for the
+   interrupted act, and the files it pins.
 
-   | On GitHub | In the run's record |
+   | On GitHub | In the retained evidence |
    | --- | --- |
-   | `reservationSha256` at the tag commit | `candidate.reservationSha256` |
-   | `policySha256` at the tag commit | `candidate.policySha256` |
-   | `procedureRevision` at the tag commit | `procedureRevision` |
-   | The release asset's digest, if an asset exists | `candidate.archive.sha256` |
+   | `reservationSha256` at the tag commit | The request's `candidate` |
+   | `policySha256` at the tag commit | `policySha256` in the `candidateRecord` file |
+   | `procedureRevision` at the tag commit | `procedureRevision` in the `candidateRecord` file |
+   | The tag commit | `commit` in the `snapshotBinding` file |
+   | The release asset's digest, if an asset exists | The request's `assetSha256` |
 
-   The record at the `marketplace` commit must match the same values if the
-   branch already advanced. If it didn't, that commit must be the
-   `lastPublication.commit` in the run's record.
+   If `marketplace` already advanced, its commit must be this tag commit. If it
+   didn't, its commit must be the tag commit of the previous published release.
 
-   With no run record, compare with the evidence retained for the
-   [publication commands](../repack-publication-commands.md): the `reservation`,
-   `candidateRecord`, and `snapshotBinding` files that the request pins, and the
-   request's `assetSha256`. The commit in `snapshotBinding` must be the tag
-   commit. With neither, stop and ask the owner.
+   Without the retained evidence, stop and ask the owner. Don't use the record of
+   a hosted run instead. A run makes its own reservation, from an exposure list
+   that lacks the reservations kept for releases prepared by hand, so its
+   reservation and archive digests can differ even when nothing is wrong. A run's
+   record applies only to a publication that the same run's `publish` job made,
+   and no run can publish today.
 4. If anything differs, stop and ask the owner. Never move or delete a
    `repack-v*` tag, and never replace a published asset. If everything matches:
-   - `release-unpublished`: finish the draft and publish acts with the publication
-     commands. Each act needs its own approval. The reason then becomes
-     `marketplace-behind`.
+   - `release-unpublished`: do what is still missing, in this order, as the
+     publication commands describe. Finish the draft. Add the
+     [engine statement](../repack-procedure.md#reserve-one-version) to it and
+     read it back. Qualify the draft. Then publish it. Each hosted write needs
+     its own approval. The reason then becomes `marketplace-behind`.
    - `marketplace-behind`: wait for
      [#30](https://github.com/nisavid/impeccable/issues/30). The commands can only
      create `marketplace`, and it already exists. Don't push to it by hand.
@@ -259,8 +264,9 @@ gh api -H 'Accept: application/vnd.github.raw+json' \
 
 **A rejected candidate** that already has a tag also shows up as
 `release-unpublished`. Keep the tag, and don't publish the candidate. Its version
-stays used. Runs hold until a higher version is published, so the workflow can't
-build the next one itself. Ask the owner for the route to the next version.
+stays used. Runs hold until a higher version is published and on `marketplace`,
+so the workflow can't build the next one itself. Ask the owner for the route to
+the next version.
 
 **A failed check** names its error in the record. Start one new run for a
 network or GitHub error. If upstream changed a tag, asset, or commit, or a
