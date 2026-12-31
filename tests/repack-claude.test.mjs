@@ -4,11 +4,10 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { readZip } from '../scripts/lib/repack-zip.mjs';
 import { buildCandidate } from '../scripts/lib/repack-package.mjs';
 import { sha256, validateCandidate, writeCandidate } from '../scripts/repack.mjs';
-import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, engineManifest, file, fixture, json, literalOrigins, rebind, repin, source, sourcePin, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
+import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, engineManifest, file, fixture, json, literalOrigins, putIn, rebind, repin, runRepack, source, sourcePin, stagePluginFile, stageRequest, stageReservation, unpin } from './lib/repack-fixture.mjs';
 
 const claudeFiles = result => new Map(result.claude.files.map(entry => [entry.name, entry]));
 const plugin = 'plugins/impeccable/';
@@ -289,24 +288,9 @@ function cliFixture(t) {
   const input = fixture();
   const root = mkdtempSync(path.join(tmpdir(), 'impeccable-claude-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const put = (name, bytes) => {
-    const filename = path.join(root, name);
-    mkdirSync(path.dirname(filename), { recursive: true });
-    writeFileSync(filename, bytes);
-    return filename;
-  };
-  put('universal.zip', input.universal);
-  put('signature.json', input.signature);
-  put('pin.json', json(input.pin));
-  put('policy.json', json(input.policy));
-  stageSources(input, put);
-  put(`reservations/repack-v${input.version}.json`, json(input.reservation));
-  const requestFile = put('build.json', json({
-    universal: 'universal.zip', signature: 'signature.json', pin: 'pin.json', policy: 'policy.json',
-    reservation: `reservations/repack-v${input.version}.json`, sourceRoot: 'source', procedureRevision: input.procedureRevision,
-  }));
-  const command = fileURLToPath(new URL('../scripts/repack.mjs', import.meta.url));
-  const run = (...args) => spawnSync(process.execPath, [command, ...args], { encoding: 'utf8' });
+  const put = putIn(root);
+  const requestFile = put('build.json', json({ ...stageRequest(input, put), reservation: stageReservation(input, put) }));
+  const run = (...args) => runRepack(args);
   return { input, root, put, run, requestFile };
 }
 

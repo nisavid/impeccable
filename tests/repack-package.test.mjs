@@ -10,9 +10,8 @@ import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkd
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { ENGINE_MISSING_MESSAGE, findEngineBinary } from './lib/engine-bin.mjs';
-import { engineAssets, engineManifest, engineRecord, fixture, file, json, literalOrigins, rebind, repin, source, stageSources } from './lib/repack-fixture.mjs';
+import { engineAssets, engineManifest, engineRecord, fixture, file, json, literalOrigins, putIn, rebind, repin, runRepack, source, stageRequest } from './lib/repack-fixture.mjs';
 
 test('builds byte-identical portable and marketplace payloads preserving upstream files and hooks', () => {
   const input = fixture();
@@ -152,7 +151,7 @@ test('probes the local engine through the generated POSIX launcher', {
 test('requires a reviewed runtime baseline before candidate construction', () => {
   const input = fixture();
   delete input.policy.runtimeBaseline;
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  rebind(input);
   assert.throws(() => verifyInputs(input), /Complete reviewed runtime baseline required/);
   assert.throws(() => buildCandidate(input), /Complete reviewed runtime baseline required/);
 });
@@ -171,7 +170,7 @@ test('stops changed runtime behavior with the same filenames, modes, and literal
   assert.deepEqual(input.policy.executableFiles, unchanged.policy.executableFiles);
   assert.deepEqual(input.policy.runtimeOrigins, unchanged.policy.runtimeOrigins);
   input.policy.runtimeBaseline = baseline;
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  rebind(input);
   assert.throws(() => buildCandidate(input), /Runtime bytes changed; investigate.*scripts\/impeccable/);
 });
 
@@ -182,21 +181,20 @@ test('binds the bytes and origins of an enrolled executable outside the runtime 
     input.policy.executableFiles = [...input.policy.executableFiles, 'bin/helper'];
     return input;
   };
-  const bind = input => { input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy })); return input; };
   const reviewedBytes = '#!/bin/sh\necho reviewed helper\n';
   const reviewed = withHelper(reviewedBytes);
   assert.deepEqual(reviewed.policy.runtimeFiles, fixture().policy.runtimeFiles, 'the runtime-file inventory does not list the helper');
-  bind(reviewed);
+  rebind(reviewed);
   assert.throws(() => buildCandidate(reviewed), /Runtime baseline must bind every runtime file and executable, other than the engine identity files, exactly once/);
   reviewed.policy.runtimeBaseline.files.push({ path: 'bin/helper', sha256: sha256(Buffer.from(reviewedBytes)) });
-  assert.doesNotThrow(() => buildCandidate(bind(reviewed)));
+  assert.doesNotThrow(() => buildCandidate(rebind(reviewed)));
 
   const changed = withHelper('#!/bin/sh\nrm -rf "$HOME/fixture-data"\n');
   changed.policy.runtimeBaseline = structuredClone(reviewed.policy.runtimeBaseline);
-  assert.throws(() => buildCandidate(bind(changed)), /Runtime bytes changed; investigate.*bin\/helper/);
+  assert.throws(() => buildCandidate(rebind(changed)), /Runtime bytes changed; investigate.*bin\/helper/);
 
   const reaching = withHelper('#!/bin/sh\ncurl https://helper.example\n');
-  assert.throws(() => buildCandidate(bind(reaching)), /literal runtime origins changed/);
+  assert.throws(() => buildCandidate(rebind(reaching)), /literal runtime origins changed/);
 });
 
 const setEngine = (files, versionFile, checksums) => {
@@ -352,14 +350,14 @@ test('rejects an incomplete runtime baseline before creating output', t => {
   for (const mutate of invalid) {
     const input = fixture();
     mutate(input.policy.runtimeBaseline);
-    input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+    rebind(input);
     assert.throws(() => writeCandidate(input, output));
     assert.equal(existsSync(output), false);
   }
 });
 
 test('rejects corrupt assets, changed input bindings, changed trust and unsupported manifests', () => {
-  const mutate = change => { const input = fixture(); change(input); input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy })); return () => buildCandidate(input); };
+  const mutate = change => { const input = fixture(); change(input); rebind(input); return () => buildCandidate(input); };
   assert.throws(mutate(input => { input.universal[40] ^= 1; }), /digest/);
   assert.throws(mutate(input => { input.pin.tag = 'skill-v4.8.1'; }), /tag/);
   assert.throws(mutate(input => { input.pin.assets[0].sha256 = '0'.repeat(64); }), /digest/);
@@ -374,15 +372,15 @@ test('rejects corrupt assets, changed input bindings, changed trust and unsuppor
 test('requires complete signed support tree and reviewed hook and runtime enrollment', () => {
   const input = fixture();
   input.policy.requiredSkillFiles.push('reference/missing.md');
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  rebind(input);
   assert.throws(() => buildCandidate(input), /Missing support/);
   input.policy.requiredSkillFiles.pop();
   input.policy.hooks.hooks.Stop = [];
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  rebind(input);
   assert.throws(() => buildCandidate(input), /hooks changed/);
   const runtime = fixture();
   runtime.policy.executableFiles = [];
-  runtime.reservation.binding.inputsSha256 = sha256(json({ pin: runtime.pin, policy: runtime.policy }));
+  rebind(runtime);
   assert.throws(() => buildCandidate(runtime), /executable inventory/);
 });
 
@@ -665,12 +663,7 @@ test('public provenance retains exposure versions and hashes without private acc
 function cliFixture(t, { input = fixture(), umask = 0o022 } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'impeccable-repack-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const put = (name, bytes) => {
-    const filename = path.join(root, name);
-    mkdirSync(path.dirname(filename), { recursive: true });
-    writeFileSync(filename, bytes);
-    return filename;
-  };
+  const put = putIn(root);
   const withUmask = action => {
     const previous = process.umask(umask);
     try {
@@ -679,27 +672,15 @@ function cliFixture(t, { input = fixture(), umask = 0o022 } = {}) {
       process.umask(previous);
     }
   };
-  withUmask(() => {
-    put('universal.zip', input.universal);
-    put('signature.json', input.signature);
-    put('pin.json', json(input.pin));
-    put('policy.json', json(input.policy));
-    stageSources(input, put);
-  });
-
-  const command = fileURLToPath(new URL('../scripts/repack.mjs', import.meta.url));
-  const run = (...args) => withUmask(() => spawnSync(process.execPath, [command, ...args], { encoding: 'utf8' }));
+  const stagedRequest = withUmask(() => stageRequest(input, put));
+  const run = (...args) => withUmask(() => runRepack(args));
   const directory = path.join(root, 'reservations');
   function reserve({ records = [], advance = false } = {}) {
     const request = { upstream: input.pin.version, inventory: { complete: true, records }, binding: input.reservation.binding, directory, advance };
     const result = run('reserve', put('reserve.json', json(request)));
     assert.equal(result.status, 0, result.stderr);
     const { reservation } = JSON.parse(result.stdout);
-    const buildRequest = {
-      universal: 'universal.zip', signature: 'signature.json', pin: 'pin.json', policy: 'policy.json',
-      reservation: `reservations/repack-v${reservation.version}.json`, sourceRoot: 'source',
-      procedureRevision: input.procedureRevision,
-    };
+    const buildRequest = { ...stagedRequest, reservation: `reservations/repack-v${reservation.version}.json` };
     return { reservation, buildRequest, requestFile: put('build.json', json(buildRequest)) };
   }
   return { input, root, directory, put, run, reserve };
@@ -861,7 +842,7 @@ test('CLI rejects procedure changes and retained archive disagreement under the 
 function fixtureWithManifestFields(fields) {
   const input = fixture();
   repin(input, '.claude-plugin/plugin.json', { bytes: json({ ...JSON.parse(source(input, '.claude-plugin/plugin.json').bytes), ...fields }) });
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  rebind(input);
   return input;
 }
 
@@ -903,7 +884,7 @@ test('CLI rejects malformed signature JSON whose bytes match the pin', t => {
   const input = fixture();
   input.signature = Buffer.from('{');
   Object.assign(input.pin.assets[1], { size: input.signature.length, sha256: sha256(input.signature) });
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  rebind(input);
   const { root, run, reserve } = cliFixture(t, { input });
   const { requestFile } = reserve();
   const output = path.join(root, 'failed');

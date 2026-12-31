@@ -1,5 +1,8 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { signBundle, publicKeyHex } from '../../scripts/sign-bundle.mjs';
 import { writeZip } from '../../scripts/lib/repack-zip.mjs';
 import { sha256 } from '../../scripts/repack.mjs';
@@ -11,7 +14,8 @@ export const json = value => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 // rather than the wording of upstream's messages. Same pattern as
 // scripts/lib/repack-package.mjs; the guard's own negative tests keep it honest.
 export const literalOrigins = bytes => [...new Set([...bytes.toString('utf8').matchAll(/https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?/g)].map(match => match[0]))].sort();
-export const file = (name, content, mode = 0o644) => ({ name, bytes: Buffer.isBuffer(content) ? content : Buffer.from(content), mode });
+// Always copies, so that an in-place edit reaches only the entry it is made on.
+export const file = (name, content, mode = 0o644) => ({ name, bytes: Buffer.from(content), mode });
 
 // The platform assets the build requires, restated here so that a change to the
 // builder's list fails a test. Each asset gets its own repeated digit.
@@ -42,6 +46,10 @@ export const claudePluginSkill = '---\nname: impeccable\nversion: 4.8.0\n---\nRu
 export const claudeProjectAgent = '---\nname: impeccable-documenter\n---\nRun `.claude/skills/impeccable/scripts/impeccable document`.\n';
 export const claudePluginAgent = '---\nname: impeccable-documenter\n---\nRun `"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable" document`.\n';
 
+// The reservation's input binding, restated here so that a change to the
+// tool's own expression fails a test.
+const inputsDigest = ({ pin, policy }) => sha256(json({ pin, policy }));
+
 export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = true, changeClaude = () => {} } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const skills = [file('SKILL.md', '---\nname: impeccable\nversion: 4.8.0\n---\nRead [guide](reference/guide.md).\n'), file('reference/guide.md', 'Guide\n'), file('scripts/impeccable', '#!/bin/sh\nprintf "fixture engine\\n"\n', 0o755), file('scripts/impeccable.cmd', '@echo off\r\n'), file('scripts/VERSION', '0.1.18\n'), file('scripts/engine-checksums.txt', engineManifest('0.1.18', '01234')), file('agents/impeccable_documenter.toml', 'name = "impeccable_documenter"\n')];
@@ -57,7 +65,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
   changeSkill(skills);
   // The Claude provider copy shares the runtime bytes and differs in markdown.
   const claudeArchive = {
-    skill: [file('SKILL.md', claudeProjectSkill), ...skills.filter(entry => entry.name !== 'SKILL.md' && !entry.name.startsWith('agents/')).map(entry => ({ ...entry }))],
+    skill: [file('SKILL.md', claudeProjectSkill), ...skills.filter(entry => entry.name !== 'SKILL.md' && !entry.name.startsWith('agents/')).map(entry => file(entry.name, entry.bytes, entry.mode))],
     agents: [file('impeccable-documenter.md', claudeProjectAgent)],
     settings: file('.claude/settings.json', json(claudeHooks('${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts'))),
   };
@@ -106,7 +114,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
   const procedureRevision = 'c'.repeat(40);
   const version = '4.8.1+from.4.8.0';
   const exposureInventory = { complete: true, records: [{ version: '4.8.0' }] };
-  const reservation = { schema: 1, version, upstream: pin.version, binding: { procedureRevision, inputsSha256: sha256(json({ pin, policy })) }, advance: false, exposureInventory, exposureInventorySha256: sha256(json(exposureInventory)) };
+  const reservation = { schema: 1, version, upstream: pin.version, binding: { procedureRevision, inputsSha256: inputsDigest({ pin, policy }) }, advance: false, exposureInventory, exposureInventorySha256: sha256(json(exposureInventory)) };
   const sourceRecords = [...sources, ...(claude ? claudeSources : [])].map(f => ({ path: f.name, bytes: f.bytes, mode: f.mode }));
   // The staged plugin tree also holds files outside the inventory, such as upstream's manifest.
   const stagedOnly = claude ? [
@@ -119,7 +127,7 @@ export function fixture(changeSkill = () => {}, runtimeOrigins = [], { claude = 
 
 // Recompute the reservation's input binding after a test edits the pin or policy.
 export function rebind(input) {
-  input.reservation.binding.inputsSha256 = sha256(json({ pin: input.pin, policy: input.policy }));
+  input.reservation.binding.inputsSha256 = inputsDigest(input);
   return input;
 }
 
@@ -155,6 +163,42 @@ export function stageSources(input, put, prefix = 'source') {
     const filename = put(`${prefix}/${entry.path}`, entry.bytes);
     if (entry.mode & 0o100) chmodSync(filename, 0o755);
   }
+}
+
+// A writer of files under root that creates their parent directories.
+export const putIn = root => (name, bytes) => {
+  const filename = path.join(root, name);
+  mkdirSync(path.dirname(filename), { recursive: true });
+  writeFileSync(filename, bytes);
+  return filename;
+};
+
+// Stage a CLI request's inputs through `put` and return the check request that
+// names them. A build request adds `reservation`.
+export function stageRequest(input, put) {
+  put('universal.zip', input.universal);
+  put('signature.json', input.signature);
+  put('pin.json', json(input.pin));
+  put('policy.json', json(input.policy));
+  stageSources(input, put);
+  return { universal: 'universal.zip', signature: 'signature.json', pin: 'pin.json', policy: 'policy.json', sourceRoot: 'source', procedureRevision: input.procedureRevision };
+}
+
+// Stage the fixture's own reservation beside those inputs and return its path
+// relative to them.
+export function stageReservation(input, put) {
+  const name = `reservations/repack-v${input.version}.json`;
+  put(name, json(input.reservation));
+  return name;
+}
+
+// Run the CLI. Bounded, so a regression that blocks the child fails the test
+// instead of hanging it.
+export function runRepack(args, options = {}) {
+  const command = fileURLToPath(new URL('../../scripts/repack.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [command, ...args], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', ...options });
+  if (result.error) throw new Error(`repack ${args[0]} did not complete: ${result.error.message}`);
+  return result;
 }
 
 // Add a file to the staged plugin tree, pinned or not.

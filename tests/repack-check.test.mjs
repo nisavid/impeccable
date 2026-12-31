@@ -1,12 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { buildCandidate, checkEnrollment } from '../scripts/lib/repack-package.mjs';
-import { fixture, json, rebind, repin, source, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
+import { fixture, json, putIn, rebind, repin, runRepack, source, stagePluginFile, stageRequest, stageReservation, unpin } from './lib/repack-fixture.mjs';
 
 // Each case breaks one input or enrollment check that build runs.
 const cases = {
@@ -54,26 +53,10 @@ function inputs(t) {
   const input = fixture();
   const root = mkdtempSync(path.join(tmpdir(), 'impeccable-repack-check-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const put = (name, bytes) => {
-    const filename = path.join(root, name);
-    mkdirSync(path.dirname(filename), { recursive: true });
-    writeFileSync(filename, bytes);
-    return filename;
-  };
-  put('universal.zip', input.universal);
-  put('signature.json', input.signature);
-  put('pin.json', json(input.pin));
-  put('policy.json', json(input.policy));
-  stageSources(input, put);
-  const request = { universal: 'universal.zip', signature: 'signature.json', pin: 'pin.json', policy: 'policy.json', sourceRoot: 'source', procedureRevision: input.procedureRevision };
+  const put = putIn(root);
+  const request = stageRequest(input, put);
   const checkFile = put('check.json', json(request));
-  const command = fileURLToPath(new URL('../scripts/repack.mjs', import.meta.url));
-  // Bounded, so a regression that reads a staged FIFO fails instead of hanging.
-  const run = (...args) => {
-    const result = spawnSync(process.execPath, [command, ...args], { encoding: 'utf8', cwd: root, timeout: 30_000, killSignal: 'SIGKILL' });
-    assert.equal(result.error, undefined, `repack ${args[0]} did not complete: ${result.error?.message}`);
-    return result;
-  };
+  const run = (...args) => runRepack(args, { cwd: root });
   return { input, root, put, run, request, checkFile };
 }
 
@@ -103,8 +86,7 @@ test('CLI check makes no reservation, writes no candidate, and fails where build
   assert.equal(failedCheck.status, 1);
   const checkError = JSON.parse(failedCheck.stderr).error;
   assert.match(checkError, /Source-file hash or mode mismatch: plugin\/hooks\/hooks\.json/);
-  put(`reservations/repack-v${input.version}.json`, json(input.reservation));
-  const buildFile = put('build.json', json({ ...request, reservation: `reservations/repack-v${input.version}.json` }));
+  const buildFile = put('build.json', json({ ...request, reservation: stageReservation(input, put) }));
   const failedBuild = run('build', buildFile, path.join(root, 'candidate'));
   assert.equal(failedBuild.status, 1);
   assert.equal(JSON.parse(failedBuild.stderr).error, checkError);
@@ -126,8 +108,7 @@ test('CLI check and build both refuse a staged plugin file the enrollment omits'
   assert.equal(failedCheck.status, 1);
   const checkError = JSON.parse(failedCheck.stderr).error;
   assert.equal(checkError, 'Staged plugin file is not enrolled: plugin/agents/plugin-only.md');
-  put(`reservations/repack-v${input.version}.json`, json(input.reservation));
-  const failedBuild = run('build', put('build.json', json({ ...request, reservation: `reservations/repack-v${input.version}.json` })), path.join(root, 'candidate'));
+  const failedBuild = run('build', put('build.json', json({ ...request, reservation: stageReservation(input, put) })), path.join(root, 'candidate'));
   assert.equal(failedBuild.status, 1);
   assert.equal(JSON.parse(failedBuild.stderr).error, checkError);
   assert.equal(readdirSync(root).includes('candidate'), false);
@@ -151,8 +132,7 @@ test('CLI check and build refuse an unpinned link or special file in the staged 
     const failedCheck = run('check', checkFile);
     assert.equal(failedCheck.status, 1, label);
     assert.equal(JSON.parse(failedCheck.stderr).error, message, label);
-    put(`reservations/repack-v${input.version}.json`, json(input.reservation));
-    const failedBuild = run('build', put('build.json', json({ ...request, reservation: `reservations/repack-v${input.version}.json` })), path.join(root, 'candidate'));
+    const failedBuild = run('build', put('build.json', json({ ...request, reservation: stageReservation(input, put) })), path.join(root, 'candidate'));
     assert.equal(failedBuild.status, 1, label);
     assert.equal(JSON.parse(failedBuild.stderr).error, message, label);
     assert.equal(readdirSync(root).includes('candidate'), false, label);
