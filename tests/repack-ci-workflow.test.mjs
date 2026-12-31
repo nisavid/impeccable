@@ -64,24 +64,27 @@ const expected = [
 ];
 
 function assertAsExpected(text) {
-  // A bare CR, NEL, or line separator breaks a line for YAML and not for the
+  // A bare CR, NEL, or line separator can break a line for YAML and not for the
   // split in live(), and a no-break space trims here and not in bash. Each can
-  // hide code in what looks like a comment.
-  assert.doesNotMatch(text.replace(/\r\n/g, '\n'), /[^\n\x20-\x7e]/);
+  // hide code in what looks like a comment, so every space but U+0020 and every
+  // control character but the newline is refused. Other text is free.
+  assert.doesNotMatch(text.replace(/\r\n/g, '\n'), /[^\S\n ]|[\x00-\x09\x0b-\x1f\x7f-\x9f]/, 'the workflow holds a control character or an unusual space, which can hide code');
   const lines = live(text);
   expected.forEach((line, index) => (line instanceof RegExp ? assert.match : assert.equal)(lines[index] ?? '', line));
   assert.deepEqual(lines.slice(expected.length), [], 'the workflow has more lines');
 }
 
-test('is the expected workflow, with LF or CRLF endings, a script comment, or any action pin', () => {
+test('is the expected workflow, with LF or CRLF endings, script comments, or any action pin', () => {
   assertAsExpected(workflow);
   assertAsExpected(workflow.replaceAll('\n', '\r\n'));
   const bumped = workflow.replace(/(actions\/[a-z-]+)@[a-f0-9]{40} # v[\d.]+/g, `$1@${'0'.repeat(40)} # v99.0.0`);
   assert.notEqual(bumped, workflow);
   assertAsExpected(bumped);
-  const commented = workflow.replace('        run: |\n', '        run: |\n          # Every needed job, by result.\n');
-  assert.notEqual(commented, workflow);
-  assertAsExpected(commented);
+  for (const comment of ['Every needed job, by result.', 'Each job’s résultat — no exceptions ✓']) {
+    const commented = workflow.replace('        run: |\n', `        run: |\n          # ${comment}\n`);
+    assert.notEqual(commented, workflow);
+    assertAsExpected(commented);
+  }
 });
 
 test('refuses a change that could skip, redirect, or forgive a step', () => {
@@ -90,6 +93,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
   const run = '        run: node --test --test-timeout=180000 tests/repack*.test.mjs\n';
   const checkout = `${workflow.match(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
   const option = '          persist-credentials: false\n';
+  const commit = workflow.match(/actions\/checkout@[a-f0-9]{40}/)[0];
   const mutations = {
     'if on the suite step': [[suite, `${suite}        if: false\n`]],
     'if opening a step': [[suite, '      - if: false\n        name: Run repack tests\n']],
@@ -108,7 +112,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'env on the workflow': [['jobs:\n', 'env:\n  NODE_OPTIONS: --test-only\njobs:\n']],
     'early exit in the gate': [['        run: |\n', '        run: |\n          [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0\n']],
     'if hidden behind a bare CR': [[gateStep, `${gateStep}        # x\r        if: false\n`]],
-    'exit hidden behind a no-break space': [['        run: |\n', '        run: |\n          \\u00a0# x || exit 0\n']],
+    'exit hidden behind a no-break space': [['        run: |\n', '        run: |\n          \u00a0# x || exit 0\n']],
     'expression in a script comment': [['        run: |\n', '        run: |\n          # ${{ github.head_ref }}\n']],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
@@ -116,6 +120,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'checkout into another directory': [[option, `${option}          path: elsewhere\n`]],
     'sparse checkout': [[option, `${option}          sparse-checkout: docs\n`]],
     'suite command continued with || true': [[run, `${run}          || true\n`]],
+    'action moved from its commit to a tag': [[commit, 'actions/checkout@v7']],
   };
   for (const [name, edits] of Object.entries(mutations)) {
     const mutated = edits.reduce((text, [from, to]) => {
