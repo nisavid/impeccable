@@ -6,6 +6,9 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubAdapter } from '../scripts/lib/repack-github.mjs';
+import { ghRequest } from './lib/gh-request.mjs';
+
+const method = args => ghRequest(args).method;
 
 // Shell case arms for GitHub's documented release reads: get-by-tag answers
 // 404 for a draft, which is found only through the paginated release list.
@@ -100,34 +103,6 @@ esac
     assert.equal(await adapter.readAssetObservation(), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-
-// gh api's documented request rules: -f sends a string, -F converts true,
-// false, null and integers to JSON, and any field turns the default GET into
-// POST unless --method or -X overrides it, as a request body from --input
-// does. The fake gh and the tests' write log both use this one parser; its
-// source is embedded in the fake. gh also accepts joined spellings such as
-// --method=PATCH, -XPATCH and --field=k=v. This parser refuses every argument
-// it does not read, so no write can pass as a GET.
-function ghRequest(a) {
-  const fields = {}; let method = null, input = false;
-  for (let i = 2; i < a.length; i++) {
-    const f = a[i];
-    if (f === '--method' || f === '-X') { method = a[++i]; continue; }
-    if (f === '-H') { i++; continue; }
-    if (f === '--input') { input = true; i++; continue; }
-    if (['-f', '--raw-field', '-F', '--field'].includes(f)) {
-      const kv = a[++i], k = kv.slice(0, kv.indexOf('=')), v = kv.slice(kv.indexOf('=') + 1);
-      if (f === '-F' || f === '--field') {
-        if (v.startsWith('@')) throw Error('fixture does not read field files');
-        fields[k] = v === 'true' ? true : v === 'false' ? false : v === 'null' ? null : /^-?\d+$/.test(v) ? Number(v) : v;
-      } else fields[k] = v;
-      continue;
-    }
-    throw Error('fixture does not read the argument ' + f);
-  }
-  return { fields, method: method || (input || Object.keys(fields).length ? 'POST' : 'GET') };
-}
-const method = args => ghRequest(args).method;
 
 // Follows GitHub's documented release and ref endpoints. Get-by-tag returns
 // only a published release, so drafts are visible only through the paginated
@@ -393,7 +368,7 @@ test('marketplace creates only refs/heads/marketplace at the given target, once'
     assert.deepEqual(writes(), [['api', 'repos/nisavid/impeccable/git/refs', '--method', 'POST', '-f', 'ref=refs/heads/marketplace', '-f', `sha=${target}`]]);
     assert.equal(await adapter.readMarketplace(), target);
     await assert.rejects(adapter.advanceMarketplace(null, target), /outcome unknown/);
-    await assert.rejects(adapter.advanceMarketplace(target, 'd3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a'), /exact-lease route/);
+    await assert.rejects(adapter.advanceMarketplace(target, 'd3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a'), /create-only marketplace write/);
     assert.equal(writes().length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -490,14 +465,12 @@ test('marketplace preflight uses only the object inventory bound by the wrapper'
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
     const commit = git('rev-parse', 'HEAD'), objects = git('rev-list', '--objects', '--no-object-names', commit).split('\n');
     const raw = { candidate: 'candidate', commit, objectDirectory: join(root, '.git/objects'), expectedObjects: ['f'.repeat(40)], tag: 'repack-v4.10.0', assetName: 'asset.zip', catalogBlob: git('rev-parse', 'HEAD:.claude-plugin/marketplace.json'), pluginTree: git('rev-parse', 'HEAD:plugins/impeccable') };
-    for (const operation of ['marketplace', 'marketplace-reviewed']) {
-      const request = bindObjectInventory(operation, raw, { schema: 1, candidate: raw.candidate, commit, objects });
-      const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request });
-      assert.equal(await adapter.verifyMarketplaceCandidate(commit), true);
-      const bad = bindObjectInventory(operation, raw, { schema: 1, candidate: raw.candidate, commit, objects: [commit] });
-      const rejected = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request: bad });
-      await assert.rejects(rejected.verifyMarketplaceCandidate(commit), /object count mismatch|inventory mismatch/);
-    }
+    const request = bindObjectInventory('marketplace', raw, { schema: 1, candidate: raw.candidate, commit, objects });
+    const adapter = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request });
+    assert.equal(await adapter.verifyMarketplaceCandidate(commit), true);
+    const bad = bindObjectInventory('marketplace', raw, { schema: 1, candidate: raw.candidate, commit, objects: [commit] });
+    const rejected = githubAdapter({ repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', ghExecutable: fixture.gh, request: bad });
+    await assert.rejects(rejected.verifyMarketplaceCandidate(commit), /object count mismatch|inventory mismatch/);
   } finally { rmSync(root, { recursive: true, force: true }); fixture.remove(); }
 });
 

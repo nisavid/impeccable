@@ -292,12 +292,12 @@ test('detects a changed release asset after marketplace creation', async () => {
   assert.equal(ref, request.commit); // Detection cannot undo exposure.
 });
 
-test('initial marketplace route rejects any non-null prior ref before provider access', async () => {
+test('the marketplace step refuses a missing or malformed prior commit, and the target itself, before provider access', async () => {
   const { advanceMarketplace } = await import('../scripts/lib/repack-gate3.mjs');
-  for (const previous of ['b'.repeat(40), request.commit]) {
+  for (const previous of [undefined, '', 'b'.repeat(39), 'B'.repeat(40), 'refs/heads/marketplace', ['b'.repeat(40)], request.commit]) {
     let reads = 0;
     const adapter = { async verifyBoundary() { reads++; throw Error('provider called'); } };
-    await assert.rejects(advanceMarketplace(adapter, request, Buffer.from('candidate'), previous, request.commit), /create-only marketplace/);
+    await assert.rejects(advanceMarketplace(adapter, request, Buffer.from('candidate'), previous, request.commit), /previous marketplace commit/);
     assert.equal(reads, 0);
   }
 });

@@ -28,9 +28,9 @@ test('the same dispatcher executes each independently admitted effect against an
     assert.match(result.outcome, /verified/);
   }
 });
-test('existing-ref operations never access the adapter', async () => {
+test('the deleted marketplace operations never access the adapter', async () => {
   const adapter = new Proxy({}, { get() { assert.fail('provider accessed'); } });
-  for (const operation of ['plan-versionkeeping', 'marketplace-reviewed', 'marketplace-recover']) {
+  for (const operation of ['plan-marketplace', 'plan-versionkeeping', 'marketplace-reviewed', 'marketplace-recover']) {
     await assert.rejects(dispatchFirstRelease({ operation, request, bytes, adapter }), /unsupported first-release operation/, operation);
   }
 });

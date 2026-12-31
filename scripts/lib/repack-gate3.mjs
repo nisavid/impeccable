@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { prepareMarketplace, completeMarketplace } from './repack-marketplace-review.mjs';
 import { releaseTitle } from './repack-release-identity.mjs';
+import { compareReservedVersions } from './repack-version.mjs';
 // Offline state-machine prototype. The adapter must hold an independently
 // verified exclusive release boundary throughout this call. No production
 // adapter is provided; this module alone cannot establish that boundary.
@@ -89,8 +89,10 @@ export async function publish(adapter, request, bytes) {
   return { outcome: 'published-verified' };
 }
 
+// `previous: null` creates the branch at the snapshot. A commit ID advances the
+// existing branch from that commit.
 export async function advanceMarketplace(adapter, request, bytes, previous, target) {
-  if (previous !== null) throw Error('create-only marketplace requires absent prior ref');
+  if (previous !== null) return advanceExistingMarketplace(adapter, request, bytes, previous, target);
   if (!/^[a-f0-9]{40}$/.test(target)) throw Error('invalid marketplace ref');
   await verifiedRelease(adapter, request, bytes, false);
   if (target !== request.commit) throw Error('marketplace target differs from qualified snapshot');
@@ -112,34 +114,57 @@ export async function advanceMarketplace(adapter, request, bytes, previous, targ
   return { outcome: 'marketplace-verified' };
 }
 
-// The Versionkeeping executor is a separate reviewed operation. A missing or
-// uncertain receipt must be reconciled before a new attempt.
-export async function advanceReviewedMarketplace(adapter, request, bytes, planBytes, digest, binding) {
-  await verifiedRelease(adapter, request, bytes, false);
-  if (binding.candidate !== request.candidate || binding.snapshot !== request.commit || binding.archiveSha256 !== createHash('sha256').update(bytes).digest('hex')) throw Error('marketplace candidate binding mismatch');
-  const canonicalEndpoint = 'sha256:' + createHash('sha256').update('https://github.com/nisavid/impeccable.git').digest('hex');
-  if (binding.endpoint !== canonicalEndpoint) throw Error('marketplace endpoint mismatch');
-  const prepared = prepareMarketplace(planBytes, digest, binding);
-  if (await adapter.verifyMarketplaceCandidate(prepared.target) !== true) throw Error('marketplace candidate verification unavailable');
-  if (await adapter.readMarketplace() !== prepared.previous) throw Error('marketplace changed; reconcile before retry');
-  await verifiedRelease(adapter, request, bytes, false);
-  const receipt = await adapter.executeReviewedPlan(planBytes, digest);
-  const observed = await adapter.readMarketplaceEvidence(prepared.target);
-  const result = completeMarketplace(prepared, receipt, observed);
-  await verifiedRelease(adapter, request, bytes, false);
-  return result;
+export function requireAdvancePrevious(previous, target) {
+  if (typeof previous !== 'string' || !/^[a-f0-9]{40}$/.test(previous)) throw Error('invalid previous marketplace commit');
+  if (previous === target) throw Error('previous marketplace commit is the target');
 }
 
-export async function recoverReviewedMarketplace(adapter, request, bytes, planBytes, digest, binding) {
-  const boundary = await adapter.verifyBoundary(request);
-  if (boundary?.custody !== 'held' || boundary?.inventory !== 'complete' || boundary?.candidate !== request.candidate || boundary?.attemptSettled !== true) throw Error('custody or prior attempt not settled');
+// The branch must already hold a published release's bytes, at a version below
+// the reserved one. The version comes from the hosted catalog, not the request.
+async function requireReleasedHead(adapter, request, previous) {
+  const { tree } = await adapter.readCommit(previous);
+  const version = await adapter.readCatalogVersion(tree);
+  if (compareReservedVersions(request.tag.slice('repack-v'.length), version) <= 0) throw Error('reserved version is not above the marketplace version');
+  const tag = `repack-v${version}`;
+  const tagged = await adapter.readTag(tag);
+  if (tagged === null || (await adapter.readCommit(tagged)).tree !== tree) throw Error('marketplace head differs from its tagged release');
+  const release = await adapter.readRelease(tag);
+  if (release?.tag !== tag || release.title !== releaseTitle(tag) || release.draft !== false || release.prerelease !== false) throw Error('marketplace head has no published release');
+}
+
+// Every snapshot is a root commit, so the branch cannot fast-forward to one.
+// The advance commit has the snapshot's tree and the branch's head as its only
+// parent, and the branch moves to it without force. Every read comes before
+// the first write, and nothing is removed from the branch.
+async function advanceExistingMarketplace(adapter, request, bytes, previous, target) {
+  requireAdvancePrevious(previous, target);
   await verifiedRelease(adapter, request, bytes, false);
-  if (binding.candidate !== request.candidate || binding.snapshot !== request.commit || binding.archiveSha256 !== createHash('sha256').update(bytes).digest('hex')) throw Error('marketplace candidate binding mismatch');
-  const canonicalEndpoint = 'sha256:' + createHash('sha256').update('https://github.com/nisavid/impeccable.git').digest('hex');
-  if (binding.endpoint !== canonicalEndpoint) throw Error('marketplace endpoint mismatch');
-  const prepared = prepareMarketplace(planBytes, digest, binding);
-  const observed = await adapter.readMarketplaceEvidence(prepared.target);
-  if (observed?.ref !== 'refs/heads/marketplace' || observed.sha !== prepared.target || observed.endpoint !== prepared.endpoint || observed.catalogMatches !== true) throw Error('marketplace readback differs; reconcile before retry');
+  if (target !== request.commit) throw Error('marketplace target differs from qualified snapshot');
+  const snapshot = await adapter.readMarketplaceCandidate(target);
+  if (!snapshot) throw Error('marketplace candidate verification unavailable');
+  const isAdvance = commit => commit.tree === snapshot.tree && commit.parents.length === 1 && commit.parents[0] === previous;
+  let head = await adapter.readMarketplace();
+  // Another head is accepted only as this advance, already made by a settled
+  // earlier attempt.
+  const recovering = head !== previous;
+  if (recovering) {
+    if (head === null || !isAdvance(await adapter.readCommit(head))) throw Error('marketplace conflict');
+    const custody = await adapter.verifyBoundary(request);
+    if (custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.candidate !== request.candidate || custody?.attemptSettled !== true) throw Error('custody or prior attempt not settled');
+  }
+  await requireReleasedHead(adapter, request, previous);
+  if ((await adapter.readCommit(target)).tree !== snapshot.tree) throw Error('hosted snapshot tree differs from the qualified snapshot');
+  const rules = await adapter.readMarketplaceRules();
+  if (!['deletion', 'non_fast_forward'].every(type => rules.includes(type))) throw Error('marketplace branch rules missing');
+  if (!recovering) {
+    await verifiedRelease(adapter, request, bytes, false);
+    head = await adapter.createAdvanceCommit(snapshot, previous);
+    if (!isAdvance(await adapter.readCommit(head))) throw Error('advance commit readback failed');
+    await verifiedRelease(adapter, request, bytes, false);
+    await adapter.fastForwardMarketplace(head);
+  }
+  if (await adapter.readMarketplace() !== head) throw Error('marketplace readback failed');
+  if (await adapter.verifyMarketplace(head) !== true) throw Error('marketplace catalog readback failed');
   await verifiedRelease(adapter, request, bytes, false);
-  return { outcome: 'marketplace-verified', target: prepared.target };
+  return { outcome: 'marketplace-verified', head, snapshot: target, previous };
 }
