@@ -27,6 +27,8 @@ It reads the advance commit back and checks its tree and its one parent before i
 
 If an advance stops, `marketplace` names either `previous` or the advance commit, unless another writer moved it. A stop before the branch update can leave one commit on GitHub that no ref names; it holds only the tagged snapshot's files and needs no cleanup. If the branch already names a commit with the snapshot's tree and `previous` as its only parent, the command accepts it as recovery only when the pinned boundary carries `attemptSettled: true`; it then repeats the reads and the final checks and writes nothing. Any other head stops with `marketplace conflict`. To correct a bad release, publish a higher version; this command never moves the branch backward.
 
+The approval request for an advance names the clients that will follow the branch. That list includes both test configurations: the isolated Claude Code home and the Claude app's test profile `impeccable-qual`.
+
 Each actual tag, draft, publication, and marketplace act has its own applicable approval. On interruption, preserve the request and evidence; an error does not prove a remote write failed. The create-only tag code is executable; its object, provider, and review boundaries must be accepted before hosted use.
 
 Run the offline suite with:
