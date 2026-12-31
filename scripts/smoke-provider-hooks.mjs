@@ -794,7 +794,7 @@ function ensureCursorAgent() {
   const installHelp = 'Install the Cursor `agent` CLI per the "Install cursor-agent" section of https://cursor.com/docs/cli/reference/parameters (which installs `agent` in ~/.local/bin, searched first on PATH), or omit Cursor with `--providers=direct,claude,codex`.';
 
   if (version.error?.code === 'ENOENT') {
-    const err = new Error(`Cursor CLI (\`agent\`) not found on PATH. ${installHelp}`);
+    const err = new Error(`Cursor CLI (\`agent\`) could not be started: it is not on PATH, or its target or interpreter is missing. ${installHelp}`);
     err.classification = 'cursor cli missing';
     throw err;
   }

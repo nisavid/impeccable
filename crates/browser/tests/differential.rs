@@ -16,10 +16,13 @@
 //! - `IMPECCABLE_DIFF_BUNDLED=1` — let puppeteer use its bundled Chrome
 //!   instead of the discovered one.
 
+#[path = "support/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
@@ -68,27 +71,6 @@ fn serve_dir(dir: PathBuf) -> u16 {
     port
 }
 
-fn resolve_fixture(root: &Path, rel: &str) -> Option<PathBuf> {
-    if rel.is_empty() || rel.contains('\\') {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for segment in rel.split('/') {
-        let mut components = Path::new(segment).components();
-        match (components.next(), components.next()) {
-            (Some(Component::Normal(part)), None) => parts.push(part),
-            _ => return None,
-        }
-    }
-    let root = root.canonicalize().ok()?;
-    let mut candidate = root.clone();
-    for part in parts {
-        candidate.push(part);
-    }
-    let file = candidate.canonicalize().ok()?;
-    (file.starts_with(&root) && file.is_file()).then_some(file)
-}
-
 fn handle(mut stream: TcpStream, dir: &Path) {
     let mut buf = vec![0u8; 8192];
     let n = stream.read(&mut buf).unwrap_or(0);
@@ -104,7 +86,7 @@ fn handle(mut stream: TcpStream, dir: &Path) {
         .trim_start_matches('/')
         .to_string();
     let (status, ctype, body) =
-        match resolve_fixture(dir, &path).and_then(|file| std::fs::read(file).ok()) {
+        match fixtures::resolve_fixture(dir, &path).and_then(|file| std::fs::read(file).ok()) {
             Some(bytes) => {
                 let ct = if path.ends_with(".css") {
                     "text/css"

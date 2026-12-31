@@ -20,10 +20,13 @@
 //!   of the window and ones under a positioned image or filled box report;
 //!   spills into free space or under a hairline do not.
 
+#[path = "support/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use impeccable_browser::BrowserEngine;
 use impeccable_detect::engines::{ScanOptions, UrlEngine};
@@ -41,27 +44,6 @@ fn serve() -> u16 {
         }
     });
     port
-}
-
-fn resolve_fixture(root: &Path, rel: &str) -> Option<PathBuf> {
-    if rel.is_empty() || rel.contains('\\') {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for segment in rel.split('/') {
-        let mut components = Path::new(segment).components();
-        match (components.next(), components.next()) {
-            (Some(Component::Normal(part)), None) => parts.push(part),
-            _ => return None,
-        }
-    }
-    let root = root.canonicalize().ok()?;
-    let mut candidate = root.clone();
-    for part in parts {
-        candidate.push(part);
-    }
-    let file = candidate.canonicalize().ok()?;
-    (file.starts_with(&root) && file.is_file()).then_some(file)
 }
 
 fn handle(mut stream: TcpStream) {
@@ -85,7 +67,9 @@ fn handle(mut stream: TcpStream) {
             VENDOR_TWIN_SCRIPT.as_bytes().to_vec(),
         )
     } else {
-        match resolve_fixture(&fixtures_dir(), &rel).and_then(|file| std::fs::read(file).ok()) {
+        match fixtures::resolve_fixture(&fixtures_dir(), &rel)
+            .and_then(|file| std::fs::read(file).ok())
+        {
             Some(body) => ("200 OK", "text/html; charset=utf-8", body),
             None => (
                 "404 Not Found",
