@@ -1,0 +1,82 @@
+name: Repack refresh
+# Checks upstream's latest stable skill release against this fork's last
+# publication, and builds and validates a repack candidate for it.
+# docs/agents/repack-workflows.md has the activation and recovery steps.
+#
+# The schedule is off: `on` has no `schedule` key, so nothing starts this
+# workflow except a manual run. To turn it on, uncomment the two lines below in
+# a reviewed pull request to main, after the owner approves the activation.
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: '23 * * * *'
+
+permissions: {}
+
+# One attempt at a time. A newer waiting run replaces an older waiting one,
+# and a running attempt is never cancelled.
+concurrency:
+  group: repack-refresh
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'nisavid/impeccable' && github.ref == 'refs/heads/main'
+    # Standard hosted Linux is free in a public repository. Keep artifacts,
+    # caches, larger runners, and provider keys out of this workflow.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.refresh.outputs.outcome }}
+      archive: ${{ steps.refresh.outputs.archive }}
+    steps:
+      - name: Check out the procedure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check upstream and build any candidate
+        id: refresh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/repack-refresh.mjs "$RUNNER_TEMP/refresh"
+
+  # Off until the repository variable REPACK_REFRESH_PUBLISH is 'true'. The
+  # write permission covers the repack tag, the release and its asset, and the
+  # marketplace branch. It doesn't bypass the rules on main.
+  publish:
+    needs: verify
+    if: needs.verify.outputs.outcome == 'candidate' && vars.REPACK_REFRESH_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the procedure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Builds are reproducible, so this job rebuilds the candidate and compares
+      # digests instead of storing it as an artifact between the jobs.
+      - name: Rebuild the verified candidate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ needs.verify.outputs.archive }}
+        run: node scripts/repack-refresh.mjs "$RUNNER_TEMP/refresh" --expect-archive "$ARCHIVE"
+      # The publication commands work only from the maintainer's own machine, so
+      # this job stops here. Replace this step when they gain a hosted route.
+      - name: Stop before publication
+        run: |
+          echo "::error title=Repack refresh::The publication commands have no hosted route yet. Nothing was published."
+          exit 1

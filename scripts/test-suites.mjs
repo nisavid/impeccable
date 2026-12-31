@@ -119,6 +119,7 @@ export const SUITES = {
           'tests/repack-marketplace-review.test.mjs',
           'tests/repack-object-inventory.test.mjs',
           'tests/repack-publication.test.mjs',
+          'tests/repack-refresh.test.mjs',
           'tests/repack-release-identity.test.mjs',
           'tests/repack-strict-json.test.mjs',
           'tests/repack-tag-provider.test.mjs',
