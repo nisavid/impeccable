@@ -1,0 +1,572 @@
+{
+  "schema": 1,
+  "repository": "pbakaus/impeccable",
+  "keyId": "release-2026-09",
+  "publicKey": "7433133bb92da2c0da4186925f36dbd36219c11192451df56f25fd6a23dd7db9",
+  "license": "Apache-2.0",
+  "skillPrefix": ".codex/skills/impeccable/",
+  "projectSkillPath": ".codex/skills/impeccable",
+  "projectHooksPath": ".codex/hooks.json",
+  "hooks": {
+    "hooks": {
+      "PostToolUse": [
+        {
+          "matcher": "Edit|Write|apply_patch",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "[ ! -f \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook",
+              "commandWindows": "cmd /c if exist \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+              "timeout": 5,
+              "statusMessage": "Checking UI changes"
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "[ ! -f \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook",
+              "commandWindows": "cmd /c if exist \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+              "timeout": 30,
+              "statusMessage": "Design deep pass"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "licenseFiles": [
+    {
+      "name": "LICENSE",
+      "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"
+    },
+    {
+      "name": "NOTICE.md",
+      "sha256": "8c71f64b2cfcfedcb927ae7e3ef2220279f5c516611d3f5487b291add8cc1308"
+    }
+  ],
+  "requiredSkillFiles": [
+    "SKILL.md",
+    "scripts/VERSION",
+    "scripts/command-metadata.json",
+    "scripts/engine-checksums.txt",
+    "scripts/impeccable",
+    "scripts/impeccable.cmd"
+  ],
+  "executableFiles": [
+    "scripts/impeccable"
+  ],
+  "runtimeFiles": [
+    "agents/impeccable_asset_producer.toml",
+    "agents/impeccable_documenter.toml",
+    "agents/impeccable_finish_reviewer.toml",
+    "agents/impeccable_manual_edit_applier.toml",
+    "agents/impeccable_motion_reviewer.toml",
+    "agents/openai.yaml",
+    "scripts/VERSION",
+    "scripts/command-metadata.json",
+    "scripts/data/font-index-failures.json",
+    "scripts/data/font-index.json",
+    "scripts/engine-checksums.txt",
+    "scripts/impeccable",
+    "scripts/impeccable.cmd",
+    "scripts/live-browser-dom.js",
+    "scripts/live-browser-ignores.js",
+    "scripts/live-browser-session.js",
+    "scripts/live-browser.js",
+    "scripts/modern-screenshot.umd.js"
+  ],
+  "runtimeOrigins": [
+    "http://localhost",
+    "http://www.w3.org",
+    "https://github.com",
+    "https://impeccable.style",
+    "https://www.githubstatus.com"
+  ],
+  "runtimeBaseline": {
+    "capabilities": {
+      "hookExecution": "The signed project PostToolUse and Stop handlers invoke the launcher hook verb automatically with event JSON on stdin. Both guards, matcher, timeouts, and status messages remain intact when paths relocate to PLUGIN_ROOT. With the Claude surface enrolled, upstream's plugin hooks/hooks.json runs the same launcher hook verb on SessionStart, PostToolUse (matcher Edit|Write), and Stop, rooted at CLAUDE_PLUGIN_ROOT behind a launcher-existence guard, with windows (unquoted path) and commandWindows variants, timeouts of 5, 5, and 30 seconds, status messages, and env IMPECCABLE_HOOK_HARNESS=vscode exactly as upstream ships them. When the handler matches and its launcher exists, the event can trigger engine selection, acquisition and cache writes, including at Claude session start. Portable Codex hooks first reach the launcher on a matching edit or Stop. Each Claude command string is written for two shells, and since 4.13.22 it differs from the one in 4.9.1 through 4.13.2 only in that. A POSIX shell runs the guarded sh launcher and treats the rest as a comment. PowerShell, which Claude Code uses for hooks on Windows when it finds no Git Bash, runs scripts\\impeccable.cmd under CLAUDE_PLUGIN_ROOT, taken from the environment, when that file exists. So Claude hooks now reach the Windows launcher in PowerShell. Hook processes inherit the environment supplied by the harness, including IMPECCABLE_BIN, IMPECCABLE_HOME, IMPECCABLE_DOWNLOAD_BASE and IMPECCABLE_PRO. In the 0.1.27 engine source, an event that reaches the vscode fallback with IMPECCABLE_HOOK_HARNESS=vscode takes the VS Code route. On that route SessionStart records no Claude session identity, eligible edits take the per-edit rule path, and Stop skips the deep pass. Event-shape checks precede the vscode fallback. Consumer qualification records the actual handler, payload, environment, selected engine and route. The launcher's offer to install more Codex hooks, outside this package, is described in processAndFilesystemAuthority. Statements here that name engine 0.1.27 describe that version and have not been checked again for 0.1.57, which 4.13.22 pins; the engine is upstream's and the fork does not review its behavior.",
+      "executableSelection": "The POSIX and Windows launchers select an explicit IMPECCABLE_BIN override, sibling platform binary, unversioned home binary, versioned cache, then PATH binary. The explicit override bypasses launcher identity checks. Since 4.13.22 an IMPECCABLE_BIN that is set but is not an executable file, or that leads back into the same launcher, stops the launcher with an error, exit 127 in the POSIX launcher, and nothing else is tried. A sibling and the unversioned home binary are version-probed. A home binary that fails the probe or does not report the version in scripts/VERSION is skipped with a warning on stderr, and selection continues with the cache, PATH, then a download. PATH needs only the probe handshake and can still report a different version, but a PATH match that is the skipped home binary is not used. On Windows on ARM the launchers also try a sibling x64 binary. When the launcher finds .codex-plugin/plugin.json or plugin.json at the plugin root, as in the portable package, it looks after PATH for one more engine, bin/impeccable in the codex-hooks folder of the Impeccable home, and uses it when it passes the probe and reports the pinned version. The versioned cache uses the checksum manifest or its digest/size/time stamp. Qualification records the selected path, actual version, and digest. Evidence for pinned 0.1.57 requires the platform digest that the signed archive records; other selection paths need separately identified qualification. Windows resolves the first runnable PATH match once; native executables run directly and batch shims run with call. The selected engine can itself run another executable. For scan verbs, including the automatic hooks, a signed-in account with a valid Pro entitlement and lease dispatches to a separately signed Pro build held in the account cache, never under IMPECCABLE_BIN, IMPECCABLE_PRO=off, or a Pro child. Browser verbs launch a locally discovered Chrome or Chromium, overridable through IMPECCABLE_BROWSER, PUPPETEER_EXECUTABLE_PATH, or CHROME_PATH. Neither executable is bound by the signed engine checksums. Both paths predate 0.1.27 and need separately identified qualification when exercised. The Windows launcher sets NoDefaultCurrentDirectoryInExePath, unless the caller already set it, and looks up impeccable, curl.exe, npx and node with where $PATH:, so it does not take them from the working directory. It clears the variable that it set before it starts the engine. The POSIX launcher also finds its own directory when it is invoked by a path with backslashes. In the portable package the launcher can also run node from PATH, as described in processAndFilesystemAuthority. The launchers do not run npx; they check that it is on PATH.",
+      "engineAcquisition": "When local candidates are unavailable, the launchers can acquire version 0.1.57 from the default GitHub engine release base or an operator-supplied IMPECCABLE_DOWNLOAD_BASE. The downloaded platform asset is checked against the bundled checksum manifest before placement and execution. Windows on ARM may use the Windows x64 asset. Curl can retry the same configured download destination. Failure diagnostics inspect HTTP status, the effective download host, and the message from curl or wget, which they print, without changing the requested base. Automatic hooks can trigger acquisition within their timeouts. The POSIX launcher attempts to remove its staging file on HUP, INT and TERM. A signed-in scan can schedule a detached Pro refresh when cached state is missing, due for retry or nearing lease expiry. Refresh can also run at login. The account service supplies the signed manifest, the digest-checked artifact when needed, and lease material. Pro dispatch checks the installed artifact and lease before use. The init step no longer asks for a sign-in. Signing in with npx impeccable login uses an npm-acquired CLI outside this pin; that CLI and its install command can place other engine versions where the launchers look. Because a home binary at another version is now skipped, a machine that holds only such a binary can reach this download where 4.10.0 ran the old binary. In the portable package, when no engine is found and none can be downloaded, context exits 0 with a CONTEXT_NOT_LOADED notice that tells the agent to read PRODUCT.md and DESIGN.md directly, and in a sandbox live, generate, shot, loop and hooks print that they need a local computer. In a ChatGPT or OpenAI web sandbox that it recognizes, the POSIX launcher gives these answers without trying the download. The npx install that the launcher can offer in Codex gets its files from npm, outside this pin.",
+      "cacheMutation": "The launchers create versioned engine cache directories, staging downloads, verified stamps, and executable files under the default home cache or IMPECCABLE_HOME override. They may restore executable mode on their own launcher and sibling binary. The chosen executable runs with the caller environment authority. The launchers forward caller command-line text, but argument preservation is not guaranteed on the Windows PATH .cmd/.bat route: CALL reparses percent expressions and can change percent-bearing arguments before the selected shim receives them. Native Windows .exe/.com PATH targets and ordinary override/sibling/home/cache dispatch avoid that added CALL forwarding pass. Windows argument fidelity and command interpretation have not been executed or qualified here. Windows also stores curl status/effective-URL metadata temporarily inside the existing per-run staging directory and removes it with that directory. This metadata can include the download URL query; printed host diagnostics omit the query. The engine also maintains project hook state and per-user hook claims and session records. Account, Pro and switch-sync state use the Impeccable home. Switch sync can write switches.json and a worker lock there. The persistent image-sample cache defaults to the user’s .impeccable/sample-cache and can be relocated with IMPECCABLE_SAMPLE_CACHE. Detect can populate it and the edit hook reads existing samples. Capture artifacts go to the verb’s default or caller-selected output path. Account sync can also change agent rule files as described in processAndFilesystemAuthority. The context command keeps two more files in the .impeccable directory under the user's home directory, which it takes from HOME, else USERPROFILE (on Windows, from USERPROFILE alone), and which does not follow IMPECCABLE_HOME. update-check.json, or the file named by IMPECCABLE_UPDATE_CACHE, records the time of the last version lookup, the latest version seen, and the last update notice. It is written after every lookup, including one that fails. staleness-check.json, or the file named by IMPECCABLE_STALENESS_CACHE, records, under each project's absolute path, when each staleness notice was last shown. A non-empty IMPECCABLE_NO_STALENESS_CHECK, or stalenessCheck set to false in the project's or repository root's .impeccable/config.json or config.local.json, turns the staleness notice and its file off. Before a download, each launcher removes abandoned staging entries from every version's cache directory. The POSIX launcher removes regular files named .impeccable.part.<pid> that sit exactly two levels below the cache's bin directory, are more than 60 minutes old, and whose process is gone. The Windows launcher removes directories named .impeccable.part.* at any depth below that bin directory, selected by name and by forfiles /d -2, without a process check. In the portable package, hooks decline-codex-offer writes codex-plugin-hooks.json in the Impeccable home, and hooks uninstall-codex deletes the codex-hooks folder there. The Windows launcher can also hold context output in a temporary file while it edits that output. The audit and critique steps write report metadata to a second temporary file, passed with --meta. Saved audits and critiques are longer and can record the page title; critiques can also record the viewed URL and a pull request number. The answer to the usage-sharing question is saved in the user's Impeccable configuration.",
+      "networkDestinations": "runtimeOrigins is a literal-string inventory, not a destination allowlist. GitHub is the default acquisition origin, while IMPECCABLE_DOWNLOAD_BASE can supply a different destination. impeccable.style also appears in help text. During screenshot capture, browser-side code can request page-derived stylesheet, font, image, and related capture-resource URLs, including same-origin and CORS-enabled cross-origin requests under browser authority. Page URLs, CSS references, runtime configuration, and browser policy determine effective destinations. Dynamic engine network behavior is governed by the selected executable identity and the calling task authority. The 0.1.27 engine can contact the account service at https://api.impeccable.style or the configured IMPECCABLE_ACCOUNT_URL for sign-in, setup reporting and status, taste refresh, critique sync, Pro manifests, artifacts and leases, prototype records, and personal switch sync. On an eligible completed Live accept, the engine can POST to /cli/v1/prototypes. Prototype and critique uploads require sign-in and enabled critique sync, which defaults on when its setting is absent. CI and telemetry opt-outs through DO_NOT_TRACK, IMPECCABLE_NO_TELEMETRY or a telemetry-off setting suppress these uploads. Personal switch sync has its own conditions. It can fetch switch selections and send local selections to the account service. The roll API at https://impeccable.style/api or IMPECCABLE_API_URL serves concept-seed rolls. With telemetry off a roll may still contact the service with recording disabled, and choice pings are suppressed. The context command also requests https://impeccable.style/api/version, or /api/version on the host in IMPECCABLE_UPDATE_HOST, to learn the latest skill version. The request is a GET with no body and no account credential, sent signed in or signed out, with a 1.2-second timeout. It is sent whenever the installed skill's version can be read and the update cache records no lookup in the last 24 hours. Only a non-empty IMPECCABLE_NO_UPDATE_CHECK, or updateCheck set to false in the working directory's .impeccable/config.json or config.local.json, suppresses it. CI, DO_NOT_TRACK, IMPECCABLE_NO_TELEMETRY and a telemetry-off setting do not. Each opt-out named in this field applies only to the traffic it is named with; none is a general offline switch. Font-fetch requests https://fonts.googleapis.com/css2 with a browser user agent and follows font-resource URLs supplied by the response, including redirects. Shot, first-viewport and motion-capture can load caller-selected web or file resources in headless Chrome. Those pages can initiate further requests under the browser’s effective permissions. The launched browser can also contact its vendor's own services, such as component update, sign-in checks and crash reporting, whatever page is loaded. The engine starts it with background networking disabled, passes no switch for component updates, and reads no variable for extra browser arguments, so this traffic depends on the installed browser. Browser speech recognition for voice input may use local or service-backed processing; the browser/platform determines permission handling, processing, and any effective service destinations. The literal https://www.githubstatus.com appears in printed launcher outage guidance only; the launchers do not fetch or navigate to that origin. As the 4.13.22 skill text describes it, rolling a new visual direction makes one GET to https://impeccable.style/api/roll. In a sandboxed shell the agent is told to run that command, and to start the decision page, outside the sandbox. Before a first roll the engine can print USAGE_QUESTION_FIRST, and the agent then asks the user whether to share usage data and saves the answer. The world command asks the account service for a catalog world. The asset producer and the comp steps can send a comp crop and a prompt to an image API through generate-image when the harness has no image tool. The foundations command described for earlier releases is gone from the skill and the engine; the agent may instead end its answer with a link, printed by the engine, to connect the project's GitHub repository to Foundations. Saved audit and critique metadata can carry the page title, and for critiques the viewed URL and a pull request number. When a signed-in account saves reports, that metadata goes with them, and with screenshot uploads on, a headless browser on the user's machine reopens the viewed URL and uploads captures. The agent passes on any \"Saved to Impeccable\" link that the engine prints. After the user agrees to the Codex hook offer, npx contacts npm, or the registry that npm is configured to use. Statements here that name engine 0.1.27 describe that version and have not been checked again for 0.1.57, which 4.13.22 pins; the engine is upstream's and the fork does not review its behavior.",
+      "browserLoopback": "The copied page scripts manipulate DOM/style overlays, capture rendered page data, use localStorage/sessionStorage, and communicate with the live engine through localhost requests and event streams using dynamically assembled port, token, and path values. Screenshot capture also reads page styles and can request page-derived stylesheet, font, image, and related capture resources under browser authority, including same-origin and CORS-enabled cross-origin requests. These resource URLs can point to page-resource origins beyond localhost. W3C strings identify SVG/XML namespaces. Review changes to destinations, page data transfer, or browser authority. Live mode also offers browser speech recognition for voice input when the browser/platform provides the API and the secure-context and availability conditions permit it. Availability, permission handling, recognition processing, and possible service-backed handling depend on the browser and platform. With no saved interaction preferences, the first visible helper connection arms Pick and saves that preference. A page click enters the existing selection/configuration flow; the existing Go flow initiates generation. Hidden toolbar state suppresses picking. These defaults add no new browser permission request or destination in the changed page-script source. When the user exits Live from the bar, the page script (since 4.10.0) stores a sessionStorage exit marker, impeccable-live-exited, holding the Live session token and the exit time. A reload in the same tab within 60 seconds with the same token returns before Live initializes. The marker, with the token, stays in that origin's sessionStorage for the tab's life, although the script otherwise deletes window.__IMPECCABLE_TOKEN__ once read. The script also adds source: 'user' to the existing loopback exit event, a persistent localStorage key, impeccable-live-context-notice, that shows the missing-PRODUCT.md notice once per browser, touch-sized toolbar targets, and mode labels that no longer widen on hover. Its added lines introduce no network API, URL construction, or literal origin. The 0.1.27 live server keeps a session for 60 seconds, formerly 8, after the last tab leaves, and a reconnect no longer cancels a user exit. When live-accept or live-poll processes a completed accept, the engine can send a prototype record to the configured account service under the prototype-upload conditions in networkDestinations. Its fields are the served page path or local page filename, variant count, accept time, an identifier derived from the project root and session, and a repository key when available. The record omits rendered content, origin and query. A path or filename can itself identify work. The page script shows the live server's own wording, as a toast, when it refuses a manual-edit Apply. A steer that times out stays queued on the server and is not put back in the input, and its late result is shown as a toast. In 4.13.22 the page script can also mount a preview of a Vue component. For that it reads the selected component instance's state, data and props in the page and passes them to the preview, with event handlers replaced by empty functions. Checkpoints to the live server also carry the generation phase. The lines that the page script gained since 4.10.0 add no network API, URL construction or literal origin. The skill text has the agent stop polling after three timeouts in a row, about 30 minutes, in live mode and in generate, and end its turn while the helper, the page and the injected script stay up until the user accepts, discards or stops live mode. In the Claude package, when the context command prints PLAN: pro or PLAN: team, the live-mode text has the agent run designer --wait in the background beside the dev server, without asking first, do what it prints, and start it again. That command connects to upstream's Loop app through a local socket on macOS; on other systems it prints an error and exits. With an MCP browser installed, the skill text prefers its browser_* tools for checking pages, and critique can measure a running desktop app through a local DevTools port. Statements here that name engine 0.1.27 describe that version and have not been checked again for 0.1.57, which 4.13.22 pins; the engine is upstream's and the fork does not review its behavior.",
+      "processAndFilesystemAuthority": "Automatic hooks and skill commands execute the selected engine with the invoking account process, filesystem, network, and browser permissions. The launcher establishes no OS sandbox. The proposed baseline describes the launcher selection and cached acquisition behavior and binds copied runtime content. The engine checksums come from the signed archive's own records. Expanded automatic actions or authority require focused investigation. The copied native documenter and finish-reviewer configurations keep their existing fields and project-document scope; their instruction changes concern seeded-first-build refresh and already-pinned direction checks. Actual tool authority remains subject to the invoking harness and task. Qualification records identify each executed binary and observed client route. The seeded-first-build refresh exception applies to a first build that began from the user-chosen catalog DESIGN.md seed; ordinary extensions preserve incumbent files, and other replacements retain the recorded-choice requirement. The parent classifies this condition. The no-argument skill route presents a menu and never auto-runs a command. The skill directs the parent to run motion-capture and then spawn the motion reviewer in animate’s web Verify step. Claude can also select the reviewer by description. Its instructions limit it to supplied evidence and forbid edits and captures. Claude declares Read, Bash, Glob and Grep, so Bash retains the session’s process, filesystem and network authority. The Codex reviewer declares no additional tool or sandbox restriction. The Claude finish reviewer disallows Write, Edit and NotebookEdit. Its revised instructions classify raster-only gaps on code-led builds without image generation. The other enrolled agents without tool restrictions inherit the tools their harness permits. Shot writes screenshots, first-viewport measures a page and can save captures, and motion-capture reads optional step files, performs synthetic input, and writes frames, a filmstrip, a report and an HTML viewer. Caller-selected capture directories can be outside the project. Font-fetch downloads font files into the project. The skill directs the agent to obtain consent before design-compact --write moves DESIGN.md aside. The context command reads the stored sign-in state for its ACCOUNT line and can schedule background work. On a recorded sign-in outside CI, when IMPECCABLE_NO_SWITCH_SYNC is unset or empty and the sync cache is due, context can launch switches-refresh. The worker reconciles personal switch selections with the account service and can write compiled Impeccable instructions to user-level agent rule files. Those files are CLAUDE.md in CLAUDE_CONFIG_DIR or the user's .claude directory, AGENTS.override.md when present or else AGENTS.md in CODEX_HOME or the user's .codex directory, GEMINI.md in the user's .gemini directory, copilot-instructions.md in COPILOT_HOME or the user's .copilot directory, and AGENTS.md in the opencode directory under XDG_CONFIG_HOME or the user's .config directory. Each is considered only when that agent's directory exists, and the opencode file only when it already exists. A write takes a lock file beside the rule file. For an eligible Cursor repository it can create, update or remove the personal rule and update Git’s local exclude file. The Cursor step applies only when the user's .cursor directory exists and the working directory is inside a Git work tree. It runs the installed git there to locate the repository, to check that the rule is untracked and ignored, and to find the exclude file. The context command's output can also carry instructions addressed to the agent. When the version lookup has found a newer skill than the installed one, an UPDATE_AVAILABLE instruction tells the agent to offer the user `npx impeccable update`, at most once in 7 days per version, and not to run it in the same turn. When the project's Impeccable files have drifted from what the engine reads, a CONTEXT_STALE instruction can tell the agent to end its reply with a fixed sentence that names the doctor command. In this path the engine runs neither command itself. Other engine entry points, including the stdio MCP server, agents running, explicit switch commands and install’s native-messaging registration, remain reachable with the caller’s authority. In the portable package, the launcher adds to what the context command prints. On macOS or Windows, when it finds a config.toml in CODEX_HOME or the user's .codex directory, npx on PATH, and no container or sandbox marker, it treats the machine as a local Codex. It then checks the hooks.json there and the project's .codex/hooks.json for Impeccable hooks by running a short node program from PATH. When it finds none, it removes two of the engine's own sentences about hooks, unless the user declined before it adds an offer, and it asks the agent to run the detector once over changed web UI files. The offer tells the agent to ask the user and, only after a yes, to run npx -y impeccable@<version> hooks install-codex outside the sandbox. The version is the one in this package's manifest. The command installs user-level Codex hooks and leaves Codex's own trust prompt to the user. hooks uninstall-codex, run through node, removes Impeccable's entries from that hooks.json, or the file when nothing else is in it. In other environments, Linux included, the launcher makes no offer and tells the agent not to mention hooks. In the Claude package, designer --wait, described in browserLoopback, prints requests that tell the agent to write three versions of an element, to put a chosen version in the project's source, or to delete an element from it. The skill text has the agent quote page, repository and user text as data in commands. To bypass one comp check at the user's request, it has the agent pass the user's quoted words as the --reason value of a command. The finish reviewer passes the seed reference that it reads from the project's contract to concept-seed --check-seed. When a request names a catalog world, the agent runs the world command, which writes DESIGN.md and .impeccable/design.json, and asks before it replaces existing ones. A critique makes one offer to fix after its report and edits code once the user answers. When an earlier report on the same target exists, it reports what changed since. Of the agent definitions, only the manual-edit applier changed since 4.10.0; its instructions limit edits to files inside the repository root it was given. Statements here that name engine 0.1.27 describe that version and have not been checked again for 0.1.57, which 4.13.22 pins; the engine is upstream's and the fork does not review its behavior."
+    },
+    "files": [
+      {
+        "path": "agents/impeccable_asset_producer.toml",
+        "sha256": "b562fc1e9b51a1d4ae605cab9f8875920042ecc8900c7c58479a79d849189f01"
+      },
+      {
+        "path": "agents/impeccable_documenter.toml",
+        "sha256": "4df1e09feae14414edb13c7c49b19b11861dbacba16426e93a828f700dfbada5"
+      },
+      {
+        "path": "agents/impeccable_finish_reviewer.toml",
+        "sha256": "0688c1c01766347d67037553d613076648dadca36e7b523f52e45fb260ace8a8"
+      },
+      {
+        "path": "agents/impeccable_manual_edit_applier.toml",
+        "sha256": "8e8b8ce35edcba399330cf3e902b2d7bf6b5023a1ef6c5d762c8dea2eae1fe4b"
+      },
+      {
+        "path": "agents/impeccable_motion_reviewer.toml",
+        "sha256": "0067e7d3c4f52e8ff51ec94b960e2bed3917facdefee1ff91a4f1471fbd158b8"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "sha256": "ce9967ad70f99cf04456f3347c266723c2fbbb600267d10a822b7cd20562c321"
+      },
+      {
+        "path": "scripts/command-metadata.json",
+        "sha256": "c6dcbeed7f13152205ca022c8f24d08683770835083f0a7325261c1c2d5f215c"
+      },
+      {
+        "path": "scripts/data/font-index-failures.json",
+        "sha256": "835f19a0a3812f3652dd6979a2ce5597f654fd01f26e1b420b92d5f42b997ce4"
+      },
+      {
+        "path": "scripts/data/font-index.json",
+        "sha256": "47edbdfaf27073c47033d1ac7dfee881be49e2dcbda7671d1157300481dde6da"
+      },
+      {
+        "path": "scripts/impeccable",
+        "sha256": "302b7d6ffccfc3255d55edf2de7244d396432b7fec4f372fd30eb1fa22c7b613"
+      },
+      {
+        "path": "scripts/impeccable.cmd",
+        "sha256": "de93d9a23346f4bdfdda7f9fe553981895b2d28957d3cb124718c57fc0850861"
+      },
+      {
+        "path": "scripts/live-browser-dom.js",
+        "sha256": "4b379aff87ce0f485008a2b6a0dc711d00a869f5cf0ec2459279d6364fbf0c9e"
+      },
+      {
+        "path": "scripts/live-browser-ignores.js",
+        "sha256": "ba8905ab865fde5162e34fc17eb80eba26cc990b319b14a6eed6ca89fd491897"
+      },
+      {
+        "path": "scripts/live-browser-session.js",
+        "sha256": "e042339a54d4521fc47555b602013ed5b51410ec9d7d8878d99a526f5f237f68"
+      },
+      {
+        "path": "scripts/live-browser.js",
+        "sha256": "80edce2a2d4789c9f24e4bdd13c68b939ce436c997259f87a1abc61ffaa82013"
+      },
+      {
+        "path": "scripts/modern-screenshot.umd.js",
+        "sha256": "bb36665889124a0b6e15f16045265737449c3bdcf2712cdb08af3cfa01563e2b"
+      }
+    ]
+  },
+  "claude": {
+    "skillPrefix": ".claude/skills/impeccable/",
+    "agentsPrefix": ".claude/agents/",
+    "projectHooksPath": ".claude/settings.json",
+    "hooks": {
+      "hooks": {
+        "SessionStart": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "echo \\' >/dev/null; [ ! -f \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook # \\' | Out-Null; if (Test-Path -LiteralPath \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\") { & \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\" hook }",
+                "windows": "cmd /c if exist ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd hook",
+                "commandWindows": "cmd /c if exist \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+                "env": {
+                  "IMPECCABLE_HOOK_HARNESS": "vscode"
+                },
+                "timeout": 5,
+                "statusMessage": "Preparing build session"
+              }
+            ]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "matcher": "Edit|Write",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "echo \\' >/dev/null; [ ! -f \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook # \\' | Out-Null; if (Test-Path -LiteralPath \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\") { & \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\" hook }",
+                "windows": "cmd /c if exist ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd hook",
+                "commandWindows": "cmd /c if exist \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+                "env": {
+                  "IMPECCABLE_HOOK_HARNESS": "vscode"
+                },
+                "timeout": 5,
+                "statusMessage": "Checking UI changes"
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "echo \\' >/dev/null; [ ! -f \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook # \\' | Out-Null; if (Test-Path -LiteralPath \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\") { & \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\" hook }",
+                "windows": "cmd /c if exist ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd hook",
+                "commandWindows": "cmd /c if exist \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+                "env": {
+                  "IMPECCABLE_HOOK_HARNESS": "vscode"
+                },
+                "timeout": 30,
+                "statusMessage": "Design deep pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "sourceFiles": [
+      {
+        "path": "plugin/agents/impeccable-asset-producer.md",
+        "mode": 420,
+        "sha256": "149f8b127e52c402d11f2ff16b260ac3db7e958feaf3206019180236e7bad57e"
+      },
+      {
+        "path": "plugin/agents/impeccable-documenter.md",
+        "mode": 420,
+        "sha256": "7ee1d7ca89bff39beca45de80ec388dbaebe904a836f7f2c62de70d4ca707009"
+      },
+      {
+        "path": "plugin/agents/impeccable-finish-reviewer.md",
+        "mode": 420,
+        "sha256": "2ac34bc0806f167f7b0103a93b21b322e3e20ac7c0764a1473628d2cac61c426"
+      },
+      {
+        "path": "plugin/agents/impeccable-manual-edit-applier.md",
+        "mode": 420,
+        "sha256": "735e07db00ce1df5a23260b26b43980e1d452c6bf123afdbb37411a2da756a35"
+      },
+      {
+        "path": "plugin/agents/impeccable-motion-reviewer.md",
+        "mode": 420,
+        "sha256": "4f64705713e7fcde30f18ada24eece89a424df25e3f7d29b2231a31bb958d50c"
+      },
+      {
+        "path": "plugin/hooks/hooks.json",
+        "mode": 420,
+        "sha256": "74c8093b6a815b86392fce3697123fd443e2407c97bfde47603fdde8aecf9861"
+      },
+      {
+        "path": "plugin/skills/impeccable/SKILL.md",
+        "mode": 420,
+        "sha256": "e7afbe39bed0e5d87f75535c587a95086488a0064af54177fadbc3af25563c12"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/adapt.md",
+        "mode": 420,
+        "sha256": "ea9dfb9576f5f6566d488e3f2b9b3770e974e2b4b05d6e69724898f1e16845dd"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/adapt.native.md",
+        "mode": 420,
+        "sha256": "acbeecbcbf6558d438ed4aec6b85027d72587bf181b8ae12d4dfbe8dce62e9a5"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/android.md",
+        "mode": 420,
+        "sha256": "43780abcf10ac12a569d98001ae38af2b337727a0f7ce66268246ac1d54b5d34"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/animate.md",
+        "mode": 420,
+        "sha256": "fc2a6bc9956618698ea468244d6af39bc30037493f36af9136cf62aaa9cfcb92"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/audit.md",
+        "mode": 420,
+        "sha256": "f20235eb95370ee9a61011779c7dec6abe9dee2868b4f56f68f4a68f0fc9bcad"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/audit.native.md",
+        "mode": 420,
+        "sha256": "38759910f1a908ec41725d5a1b4fe56b3dd1b76863c28073afce9f0f2cf8967a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/bolder.md",
+        "mode": 420,
+        "sha256": "7c8a1bc801a49c2c2e51765bb663d5b8bc5b3cd0021876844a5ded9e07c780cc"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/clarify.md",
+        "mode": 420,
+        "sha256": "6c382f8283756e8a693d832b750f7e4cbff1ca5bdcc3825b2b4ef4da9f21876a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/colorize.md",
+        "mode": 420,
+        "sha256": "d1fbd55074abb2251bdaa03749d34acc42c38e46e47549f18f5848df57d43c42"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/component-review.md",
+        "mode": 420,
+        "sha256": "7780461422046ea2d7ae8b62558cbcb2a32a3c8160af8f1cb16f3c434abc00bc"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/craft-floor.md",
+        "mode": 420,
+        "sha256": "bec99599dca08d32171311d750fbeb665e50bdf4d6ef28298623f7881b4a8cd0"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/craft.md",
+        "mode": 420,
+        "sha256": "9205e222bc6565b37fb504ceec93233c2d2a456802b69d16e6b1c44723907c4c"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/critique-rubric.md",
+        "mode": 420,
+        "sha256": "ba070404e3f61c62b40c25a5d096b803825408de12a0fbb559b1587c89692866"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/critique.md",
+        "mode": 420,
+        "sha256": "7cbd9d5a8c9ec43abad78397dd9dad5be3b160864c624aa5e5b0dcb6f441dc2e"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/asset-producer.md",
+        "mode": 420,
+        "sha256": "d9e6cf59768bd442c43cd5e06823928ba8b9cc72b1fd19c86ccd80765549d119"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/documenter.md",
+        "mode": 420,
+        "sha256": "5a175082e1357b20cbf25c965e18b520700aa441d9fdb76757cc43fc590b9305"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/finish-reviewer.md",
+        "mode": 420,
+        "sha256": "905e318d3664baae7ac01afa8d52446e8e9aff92ed549a582cd71f6569411ae9"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/manual-edit-applier.md",
+        "mode": 420,
+        "sha256": "4e377450509b555420c94d7c63e4273c4cf304c8aa8825766d1c945e24f09a3a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/motion-reviewer.md",
+        "mode": 420,
+        "sha256": "363003cd992724abdec08c30d54e79e33829d1938b5f875a7770be98d15e043f"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/delight.md",
+        "mode": 420,
+        "sha256": "56500b1f9d2fcec8324d7f448d813048b5831a46d3feeb1055bd3eb17ec3660f"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/distill.md",
+        "mode": 420,
+        "sha256": "a5702d46b5a17a38c555044439c2e76585848ee8c5a74b8470fa5de06aaa03f8"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/doctor.md",
+        "mode": 420,
+        "sha256": "7a2a50c7006e69bf392ea8614b09343aad1ab76896007d13513853cedea87011"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/document.md",
+        "mode": 420,
+        "sha256": "282aefa610a07d1bdb0328e91d7c735ee1086453ec77bd984309f43b6788e8ff"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/extract.md",
+        "mode": 420,
+        "sha256": "29044a3df6598786b2f9023af89aa6683b9745b7cd9a0c89386da2d0e50e0166"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/generate.md",
+        "mode": 420,
+        "sha256": "8afed3e0fe8055555c4434624133adcd7f2b08f1756c45271cfd9eaba54b4a8b"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/harden.md",
+        "mode": 420,
+        "sha256": "865b1ddd58f96c2d1b90dcbb1109cd0e66183bfc3feccc9638ba5ba082e5dcab"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/hooks.md",
+        "mode": 420,
+        "sha256": "e4eff4bfefbc04844c39b3e1c8688b6bc290852e419c5a4a92f371d346a63377"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/init.md",
+        "mode": 420,
+        "sha256": "c21fbad192978ab7901187fbaa84deddbf6da06df04b8abb318a47fe398b2e91"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/ios.md",
+        "mode": 420,
+        "sha256": "40c87038b5f75147a5952a96237acf312a327bf70c1bcd8e0a5f064625ae9668"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/layout.md",
+        "mode": 420,
+        "sha256": "3a858ec08ada9c56d49ee7a46f1728bedf411cabbffa1cac417533e6224fba5d"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/live-setup.md",
+        "mode": 420,
+        "sha256": "fceb33b230981ccde3b65fbf56d25b9d7e01add2a94a2d1d66999c8f82a8802c"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/live.md",
+        "mode": 420,
+        "sha256": "978ea64fa85c87188f653323823d08a031a26aca98c4fc26de390ce65004e2ae"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/mode-operate.md",
+        "mode": 420,
+        "sha256": "7a52dd7a94ee75f6ae89542c86a1b6e1d306812b16e0d9dbf12d4acad44d148b"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/mode-persuade.md",
+        "mode": 420,
+        "sha256": "21e78c8a77badb3f83290cd4577ed3b24bd4dd3b57136d7da75733d4f3ee9ac0"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/mode-read.md",
+        "mode": 420,
+        "sha256": "a569989e6a3d6453b4c45e9474e162a15cc54e11732ac6baa7990a6e7cccc0b5"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/new-work-comp.md",
+        "mode": 420,
+        "sha256": "5f547867bfeeaddf3e077a1b851da69b0a9e3c8c8c4ce31a7d5620bc962a54db"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/new-work-world.md",
+        "mode": 420,
+        "sha256": "692f68c64964383f8fbb6b6d7d9c06e760cb0cec10f23455ff2ed06a3b18dd72"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/new-work.md",
+        "mode": 420,
+        "sha256": "beb7df7e028ec14eeec6abc55e6b801fc181c9848055dcba08f4185e6993a2f3"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/onboard.md",
+        "mode": 420,
+        "sha256": "9fa9e5cd55b00cc17ddf0d8053b8f238ad833d0d4527933257d9f1622833c8de"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/operate.md",
+        "mode": 420,
+        "sha256": "66db3c97508195074f8dbaee1bf964dc69424c99d3d0ac2b65bc8ceac966e37f"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/optimize.md",
+        "mode": 420,
+        "sha256": "7ecc07226fa99b198eba37ea57f3c3e2465a80cc65093f0098dc888f7ee27273"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/overdrive.md",
+        "mode": 420,
+        "sha256": "3dcde0d10ba7098b8fc10557663ec10af3505d72cb78282e9a9168ade0ef1009"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/polish.md",
+        "mode": 420,
+        "sha256": "d2c01f911955b8988b40f6d09f18b3cc52be8953cacfc031b8792cf0504ea5ea"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/quieter.md",
+        "mode": 420,
+        "sha256": "51592b206ae91048701d221391a1ecd9011c6a103ecf8f2c29d7c0896198ecf5"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/region-map.md",
+        "mode": 420,
+        "sha256": "5c0d1dca9ab72c3ae4a0ea728d6acecf8af980a5b7defa1c7a3924992b62f69a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/routing.md",
+        "mode": 420,
+        "sha256": "8778973d7d48a1167cc285fd0bb36f49fecef3843f07f0e617b9588aa7329dbe"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/shape.md",
+        "mode": 420,
+        "sha256": "e037e5165c316255fde107dadfbdd34aaf9064941c751a066bf57014d48e2317"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/typeset.md",
+        "mode": 420,
+        "sha256": "d396acf7175988f5bad611eac7d99d0d7c64db061585fd2aab9310bad974a57b"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/visualize.md",
+        "mode": 420,
+        "sha256": "6a74c280102fef7b22f8764ae2afa604094a90fd49a698b56d726a5998ce7a80"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/VERSION",
+        "mode": 420,
+        "sha256": "ccb09fa5c8658c6e6fdfef90e7baea1ca7a38c53d0e83c1da4666c4ad51a06ea"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/command-metadata.json",
+        "mode": 420,
+        "sha256": "c6dcbeed7f13152205ca022c8f24d08683770835083f0a7325261c1c2d5f215c"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/data/font-index-failures.json",
+        "mode": 420,
+        "sha256": "835f19a0a3812f3652dd6979a2ce5597f654fd01f26e1b420b92d5f42b997ce4"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/data/font-index.json",
+        "mode": 420,
+        "sha256": "47edbdfaf27073c47033d1ac7dfee881be49e2dcbda7671d1157300481dde6da"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/engine-checksums.txt",
+        "mode": 420,
+        "sha256": "556cef9269e1a2d312bc0479e95e423cc069735a252903dca315746ed6057869"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/impeccable",
+        "mode": 493,
+        "sha256": "302b7d6ffccfc3255d55edf2de7244d396432b7fec4f372fd30eb1fa22c7b613"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/impeccable.cmd",
+        "mode": 420,
+        "sha256": "de93d9a23346f4bdfdda7f9fe553981895b2d28957d3cb124718c57fc0850861"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser-dom.js",
+        "mode": 420,
+        "sha256": "4b379aff87ce0f485008a2b6a0dc711d00a869f5cf0ec2459279d6364fbf0c9e"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser-ignores.js",
+        "mode": 420,
+        "sha256": "ba8905ab865fde5162e34fc17eb80eba26cc990b319b14a6eed6ca89fd491897"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser-session.js",
+        "mode": 420,
+        "sha256": "e042339a54d4521fc47555b602013ed5b51410ec9d7d8878d99a526f5f237f68"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser.js",
+        "mode": 420,
+        "sha256": "80edce2a2d4789c9f24e4bdd13c68b939ce436c997259f87a1abc61ffaa82013"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/modern-screenshot.umd.js",
+        "mode": 420,
+        "sha256": "bb36665889124a0b6e15f16045265737449c3bdcf2712cdb08af3cfa01563e2b"
+      }
+    ],
+    "excludedSourcePaths": [
+      "plugin/.claude-plugin/plugin.json"
+    ]
+  }
+}

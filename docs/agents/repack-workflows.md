@@ -59,8 +59,13 @@ repository private would end the free runners.
 
 ## Enrollment
 
-`repack-enrollment/` is not committed yet. It holds two files, and the pull
-request that adds or changes them is the enrollment's review:
+`repack-enrollment/` holds two files, now for `skill-v4.13.22`. The pull request
+that adds or changes them is the enrollment's review.
+
+An enrollment needs no upstream sync. The build takes upstream's signed archive
+and files from its release commit, not this fork's copy of them.
+
+The two files are:
 
 - `policy.json`, as the [repack procedure](../repack-procedure.md#enroll-the-supported-upstream-surface)
   defines it.
