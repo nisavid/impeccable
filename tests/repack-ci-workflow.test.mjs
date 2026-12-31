@@ -4,13 +4,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 const read = name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
 const workflow = read('fork-repack-tests.yml').replace(/\r\n/g, '\n');
 
-// Every line that is neither blank nor a comment. A `#` line holding an
-// expression counts: in a script, GitHub expands it before bash reads the line.
+// Supported beside the expected lines: blank lines, and whole-line comments with
+// no `${{`, control character, or unusual space. live() leaves those out. A `#`
+// line holding an expression counts: in a script, GitHub expands it before bash
+// reads the line.
 const live = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim() && (!line.trim().startsWith('#') || line.includes('${{')));
 
 // A pattern stands for a pinned action, which Dependabot moves.
@@ -113,6 +115,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'early exit in the gate': [['        run: |\n', '        run: |\n          [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0\n']],
     'if hidden behind a bare CR': [[gateStep, `${gateStep}        # x\r        if: false\n`]],
     'exit hidden behind a no-break space': [['        run: |\n', '        run: |\n          \u00a0# x || exit 0\n']],
+    'if hidden behind a NEL': [[gateStep, `${gateStep}        # x\u0085        if: false\n`]],
     'expression in a script comment': [['        run: |\n', '        run: |\n          # ${{ github.head_ref }}\n']],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
@@ -121,6 +124,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'sparse checkout': [[option, `${option}          sparse-checkout: docs\n`]],
     'suite command continued with || true': [[run, `${run}          || true\n`]],
     'action moved from its commit to a tag': [[commit, 'actions/checkout@v7']],
+    'continue-on-error after the gate script': [['          done\n', '          done\n        continue-on-error: true\n']],
   };
   for (const [name, edits] of Object.entries(mutations)) {
     const mutated = edits.reduce((text, [from, to]) => {
@@ -132,7 +136,9 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
 });
 
 test('leaves the gate name to this workflow', () => {
-  assert.doesNotMatch(read('ci.yml'), /repack-gate/);
+  for (const name of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
+    if (name !== 'fork-repack-tests.yml') assert.doesNotMatch(read(name), /repack-gate/, `${name} uses the gate name`);
+  }
 });
 
 test('the gate passes only when every needed job succeeded', { skip: process.platform === 'win32' && 'the gate step is a bash script' }, () => {
