@@ -596,6 +596,27 @@ test('checks percent-decoded local paths and ignores fragment-only, external, an
   );
 });
 
+test('checks only the path of a link destination that has a query', () => {
+  assert.doesNotThrow(() => buildCandidate(guide('[query](guide.md?view=print) [both](guide.md?view=print#heading) [query only](?view=print)')));
+  assert.doesNotThrow(() => buildCandidate(guide('[encoded](100%23.md)', [file('reference/100#.md', 'Encoded delimiter')])));
+  // Without the cut, the `..` in the query would resolve this to guide.md.
+  assert.throws(
+    () => buildCandidate(guide('[missing](missing.md?next=/../guide.md)')),
+    { message: 'Missing or escaping relative support reference: reference/guide.md: missing.md' },
+  );
+});
+
+test('does not decode character references in link destinations', () => {
+  const extraFiles = [file('reference/a&b.md', 'Ampersand')];
+  assert.doesNotThrow(() => buildCandidate(guide('[literal](a&b.md)', extraFiles)));
+  for (const [destination, target] of [['gu&#105;de.md', 'gu&'], ['a&amp;b.md', 'a&amp;b.md']]) {
+    assert.throws(
+      () => buildCandidate(guide(`[reference](${destination})`, extraFiles)),
+      { message: `Missing or escaping relative support reference: reference/guide.md: ${target}` },
+    );
+  }
+});
+
 test('identifies the referring file and target when an inline link has invalid encoding', () => {
   assert.throws(() => buildCandidate(guide('[invalid](bad%ZZ.md)')), /Invalid percent encoding in relative support reference: reference\/guide\.md: bad%ZZ\.md/);
 });

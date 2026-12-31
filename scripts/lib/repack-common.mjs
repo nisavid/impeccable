@@ -42,7 +42,9 @@ export function requireSkillIdentity(skill) {
 export function validateSupportLinks(skill, files) {
   for (const file of skill.filter(file => file.name.endsWith('.md'))) {
     for (const destination of inlineLinkDestinations(file.bytes.toString('utf8'))) {
-      const target = destination.split('#')[0];
+      // The path ends at the first query or fragment delimiter. Cut there before
+      // decoding, so an encoded delimiter stays part of the file name.
+      const target = destination.split(/[?#]/)[0];
       if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.includes('{{')) continue;
       let decoded;
       try {

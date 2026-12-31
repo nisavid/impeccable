@@ -198,7 +198,7 @@ The support check requires the enrolled paths and checks relative destinations i
 - An optional title follows whitespace and uses matching single or double quotes. A backslash escapes ASCII punctuation in labels, destinations, and titles.
 - Matching backtick runs within one inline block delimit code spans, including spans across line breaks. Blank lines, ATX headings, Setext underlines, thematic breaks, and fences separate inline blocks. The check skips code spans and line-leading backtick or tilde fences with up to three spaces of indentation. A closing fence allows only ASCII spaces and tabs after the marker.
 
-The builder resolves recognized relative targets against the referring file, after removing fragments and decoding percent escapes. A normalized path to the skill root is valid. Missing paths and paths outside that root fail the check. The check covers this inline grammar and the enrolled paths. Dynamic references, external URLs, and client discovery require separate evidence.
+The builder cuts a destination at the first `?` or `#`, decodes percent escapes in what remains, and resolves a relative target against the referring file. Markdown character references such as `&amp;` and `&#105;` are not supported in a destination: they are not decoded, so a link that relies on one fails the check. A normalized path to the skill root is valid. Missing paths and paths outside that root fail the check. The check covers this inline grammar and the enrolled paths. Dynamic references, external URLs, and client discovery require separate evidence.
 
 Run the generated-package runtime fixture with:
 
