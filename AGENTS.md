@@ -7,8 +7,39 @@
 ## Fork scope
 
 Ivan's instructions govern issue and pull-request work in `nisavid/impeccable`.
-The contribution restrictions below naming `pbakaus` and `abdulwahabone` apply
-to upstream `pbakaus/impeccable`. Follow them when contributing upstream.
+Before any tracker work, read the
+[issue tracker guide](docs/agents/issue-tracker.md).
+
+Upstream's guidance, in this file and in `CLAUDE.md`, is written for
+`pbakaus/impeccable`. The parts listed here do not bind this fork. Follow them
+when contributing upstream.
+
+- **Branches.** This covers the **Branches** paragraph above, and what
+  **Generated Provider Output Policy** here and in `CLAUDE.md` says about one
+  branch and skill release pull requests. Open pull requests against this fork's
+  `main` and squash them, except an upstream sync: open that from a short-lived
+  branch cut at the upstream commit being brought over, and merge it with a
+  merge commit. Generated copies change here only as a sync brings in
+  upstream's. The `marketplace` branch belongs to repack publication and takes
+  no pull requests.
+- **Releases.** This covers **Releases** here, the release steps under
+  **Versioning** and **Releases** in `CLAUDE.md` (beta promotion and the merge
+  on Paul's card included), and what the **Branches** paragraph says about how
+  releases reach users. This fork distributes upstream skill releases as
+  repacks, through portable plugin archives and a marketplace, as the
+  [repack procedure](docs/repack-procedure.md) and
+  [publication commands](docs/repack-publication-commands.md) govern. Hosted
+  repack releases carry `repack-v*` tags. The fork cuts no `skill-v`, `cli-v`,
+  `ext-v`, or `engine-v` release and publishes nothing to npm.
+- **Outside contributions.** This covers **Contributing, Issue, and PR
+  Guidelines** here and in `CLAUDE.md`: the issue-first rule, the restrictions
+  naming `pbakaus` and `abdulwahabone` (the `AI_PR_NOTICE.txt` fallback
+  included), and the pre-approved authors and PR Sheriff policy. Here, Ivan's
+  instructions govern instead.
+
+The rest of upstream's guidance binds here, including disclosing AI assistance,
+leaving regenerated provider output unstaged, and leaving versions and the
+changelog alone in a feature pull request.
 
 Hosted `repack-v*` tags are protected by the tag ruleset
 `repack-tags-immutable`, which forbids updating or deleting them and has no
