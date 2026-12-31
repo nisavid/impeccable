@@ -14,10 +14,10 @@
 //
 // Exit 0 when every page is identical, 1 otherwise. Prints per-page timing.
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { startFixtureServer } from './fixture-server.mjs';
 
 const args = process.argv.slice(2);
 const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
@@ -39,15 +39,7 @@ const visual = has('--visual');
 const extraUrl = flag('--url');
 
 const dir = path.join(publicRepo, 'tests/fixtures/antipatterns');
-const server = http.createServer((req, res) => {
-  const f = path.join(dir, decodeURIComponent(req.url.split('?')[0]));
-  try {
-    const body = fs.readFileSync(f);
-    res.setHeader('Content-Type', f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : f.endsWith('.svg') ? 'image/svg+xml' : f.endsWith('.png') ? 'image/png' : 'text/html; charset=utf-8');
-    res.end(body);
-  } catch { res.statusCode = 404; res.end(); }
-}).listen(0);
-const port = server.address().port;
+const { server, port } = await startFixtureServer(dir);
 
 let names = fs.readdirSync(dir).filter((n) => n.endsWith('.html')).sort();
 if (only) names = names.filter((n) => only.includes(n));
