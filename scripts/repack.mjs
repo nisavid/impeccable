@@ -37,6 +37,20 @@ function readReservation(filename) {
   return { reservation, bytes };
 }
 
+const reservationFilename = (directory, version) => path.join(directory, `repack-v${version}.json`);
+
+// What `reserve` prints. It names the written file and its identities, and
+// leaves the exposure inventory in the owner-only file.
+function reservationReceipt(directory, reservation) {
+  const { version, binding, exposureInventorySha256 } = reservation;
+  return {
+    version,
+    file: { path: path.resolve(reservationFilename(directory, version)), sha256: sha256(reservationBytes(reservation)) },
+    binding: { procedureRevision: binding.procedureRevision, inputsSha256: binding.inputsSha256 },
+    exposureInventorySha256,
+  };
+}
+
 export function reserveCandidate({ upstream, inventory, binding, directory, advance = false }) {
   if (!isReservationBinding(binding)) throw new Error('Reservation needs immutable procedure and input identities.');
   mkdirSync(directory, { recursive: true });
@@ -63,7 +77,7 @@ export function reserveCandidate({ upstream, inventory, binding, directory, adva
     const exposureInventory = { ...inventory, records: [...inventory.records, ...local] };
     const version = allocateVersion(upstream, exposureInventory, { advance });
     reservation = { schema: 1, version, upstream, binding, advance, exposureInventory, exposureInventorySha256: sha256(jsonBytes(exposureInventory)) };
-    const filename = path.join(directory, `repack-v${version}.json`);
+    const filename = reservationFilename(directory, version);
     // Owner-only: the exposure inventory can name private or account deliveries.
     writeFileSync(filename, reservationBytes(reservation), { flag: 'wx', mode: 0o600 });
     written = filename;
@@ -235,7 +249,7 @@ async function main() {
       result = { outcome: 'allocated-preview', version: allocateVersion(request.upstream, request.inventory, { advance: request.advance }) };
     } else if (verb === 'reserve') {
       const request = readJson(filename);
-      result = { outcome: 'reserved', reservation: reserveCandidate(request) };
+      result = { outcome: 'reserved', reservation: reservationReceipt(request.directory, reserveCandidate(request)) };
     } else if (verb === 'check') {
       result = { outcome: 'checked', check: checkEnrollment(loadCheckRequest(filename)) };
     } else if (verb === 'commit') {

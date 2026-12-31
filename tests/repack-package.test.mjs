@@ -707,9 +707,9 @@ function cliFixture(t, { input = fixture(), umask = 0o022 } = {}) {
     const request = { upstream: input.pin.version, inventory: { complete: true, records }, binding: input.reservation.binding, directory, advance };
     const result = run('reserve', put('reserve.json', json(request)));
     assert.equal(result.status, 0, result.stderr);
-    const { reservation } = JSON.parse(result.stdout);
-    const buildRequest = { ...stagedRequest, reservation: `reservations/repack-v${reservation.version}.json` };
-    return { reservation, buildRequest, requestFile: put('build.json', json(buildRequest)) };
+    const { reservation: receipt } = JSON.parse(result.stdout);
+    const buildRequest = { ...stagedRequest, reservation: `reservations/repack-v${receipt.version}.json` };
+    return { receipt, reservation: JSON.parse(readFileSync(receipt.file.path)), buildRequest, requestFile: put('build.json', json(buildRequest)) };
   }
   return { input, root, directory, put, run, reserve };
 }
@@ -741,6 +741,25 @@ for (const { label, options, umask, version } of [
     assert.equal(JSON.parse(validated.stdout).outcome, 'validated');
   });
 }
+
+test('CLI prints a reservation receipt and leaves account evidence in the file', t => {
+  const { input, directory, put, run } = cliFixture(t);
+  const account = 'private-workspace-fixture';
+  const binding = { ...input.reservation.binding, account };
+  const result = run('reserve', put('reserve.json', json({ upstream: '4.8.0', inventory: { complete: true, account, records: [{ version: '4.8.0', account }] }, binding, directory })));
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, new RegExp(account));
+  const filename = path.join(directory, 'repack-v4.8.1+from.4.8.0.json');
+  const bytes = readFileSync(filename);
+  const written = JSON.parse(bytes);
+  assert.equal(written.exposureInventory.records[0].account, account);
+  assert.deepEqual(JSON.parse(result.stdout), { outcome: 'reserved', reservation: {
+    version: '4.8.1+from.4.8.0',
+    file: { path: filename, sha256: sha256(bytes) },
+    binding: input.reservation.binding,
+    exposureInventorySha256: written.exposureInventorySha256,
+  } });
+});
 
 test('CLI preview and usage do not create reservations', t => {
   const { directory, put, run } = cliFixture(t);

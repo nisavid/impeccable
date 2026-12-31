@@ -13,7 +13,7 @@ Pass a request filename to `select`, `allocate`, `check`, `reserve`, or `commit`
   | `select` | `{outcome: "selected", release}` |
   | `allocate` | `{outcome: "allocated-preview", version}` |
   | `check` | `{outcome: "checked", check}` |
-  | `reserve` | `{outcome: "reserved", reservation}` |
+  | `reserve` | `{outcome: "reserved", reservation}`, where `reservation` is the receipt described under [Reserve one version](#reserve-one-version) |
   | `build` | `{outcome: "candidate", candidate}` |
   | `validate` | `{outcome: "validated", candidate}` |
   | `commit` | `{outcome: "committed", commit}` |
@@ -152,7 +152,7 @@ node scripts/repack.mjs reserve reservation-request.json
 
 The command acquires `.allocation-lock` and reads every directory entry whose name starts with `repack-v`. Each must parse as a reservation with a matching `repack-v<version>.json` filename, schema `1`, and a valid procedure revision and input digest. Keep temporary files and backups outside that prefix. The command includes the retained reservations in the allocation inventory and writes a create-only `repack-v<version>.json` file containing the full exposure snapshot and its hash.
 
-Use the stdout `reservation.version` to locate the file. Pass its path as `reservation` in the build request. Keep the file's exact bytes, including field order and the final newline. The compact stdout response serves as a receipt. Keep the file private when its evidence includes account details. Public `RELEASE.json` retains the exposed version list and the inventory and reservation hashes.
+The stdout `reservation` is a receipt: `{version, file: {path, sha256}, binding, exposureInventorySha256}`. It names the written file and its identities and leaves out the exposure inventory, which can hold account details; only the file carries that. Pass `file.path` as `reservation` in the build request. Keep the file's exact bytes, including field order and the final newline. The file is created owner-only; keep it private when its evidence includes account details. Public `RELEASE.json` retains the exposed version list and the inventory and reservation hashes.
 
 `reserve` always attempts a new allocation. Repeating a successful request can allocate a higher version even with the same binding. For a preview, pass `{upstream, inventory, advance?}` to `allocate`.
 
@@ -160,7 +160,7 @@ An interrupted or failed `reserve` can leave a reservation, a lock, or both. The
 
 Inspect the reservation directory, checking `lockCleanup.reservation` when available. A missing path in the error does not establish that no file was written. If a file came from the interrupted attempt, verify its version and filename, upstream, and binding against the attempt's evidence. Compare the file's exact bytes to any recorded digest and reuse the verified file for build after reconciling any stale lock. If the retained state is incomplete, conflicting, or ambiguous, stop and reconcile it before allocating again.
 
-The local lock serializes users of the same directory. Hosted release attempts must additionally serialize their entire reconcile/reserve/publish sequence and establish the create-only immutable remote candidate tag before any consumer exposure. Before allocation, copy the exact bytes written by `reserve` for every durable reservation record into the local directory. Reformatting or reordering JSON can change the file's SHA-256 even when the parsed values are identical. A local reservation alone establishes neither remote uniqueness nor exposure-inventory completeness. Retain failed reservations permanently.
+The local lock serializes users of the same directory. Hosted release attempts must additionally serialize their entire reconcile/reserve/publish sequence and establish the create-only immutable remote candidate tag before any consumer exposure. Before allocation, copy the exact bytes written by `reserve` for every durable reservation record into the local directory, and make each copy owner-only (mode `0600`), because a copy does not keep the mode that `reserve` sets. Reformatting or reordering JSON can change the file's SHA-256 even when the parsed values are identical. A local reservation alone establishes neither remote uniqueness nor exposure-inventory completeness. Retain failed reservations permanently.
 
 A hosted repack release is titled `Impeccable <version>` and published under its `repack-v<version>` tag. Its release text must say that the engine is upstream's, that the build checks the engine version and checksums named in the signed archive, and that the fork does not review the engine's behavior. `candidate.json` carries that statement, with the engine version, as the `limits` entry that starts "The engine is upstream's." After `draft` and before `publish`, copy that entry into the release text with a PATCH that also sends `tag_name`, then read back the text, tag, title, and draft state. Every PATCH to a repack release, a hand edit included, sends `tag_name` with that tag: GitHub has reset a repack draft's tag to an `untagged-` placeholder when an update left it out.
 
