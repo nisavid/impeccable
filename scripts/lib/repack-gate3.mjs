@@ -89,6 +89,13 @@ export async function publish(adapter, request, bytes) {
   return { outcome: 'published-verified' };
 }
 
+// A ref that already names this act's result is accepted only from a settled
+// earlier attempt, under custody still held.
+async function requireSettledCustody(adapter, request) {
+  const custody = await adapter.verifyBoundary(request);
+  if (custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.candidate !== request.candidate || custody?.attemptSettled !== true) throw Error('custody or prior attempt not settled');
+}
+
 // `previous: null` creates the branch at the snapshot. A commit ID advances the
 // existing branch from that commit.
 export async function advanceMarketplace(adapter, request, bytes, previous, target) {
@@ -98,10 +105,7 @@ export async function advanceMarketplace(adapter, request, bytes, previous, targ
   if (target !== request.commit) throw Error('marketplace target differs from qualified snapshot');
   if (await adapter.verifyMarketplaceCandidate(target) !== true) throw Error('marketplace candidate verification unavailable');
   let current = await adapter.readMarketplace();
-  if (current === target) {
-    const custody = await adapter.verifyBoundary(request);
-    if (custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.candidate !== request.candidate || custody?.attemptSettled !== true) throw Error('custody or prior attempt not settled');
-  }
+  if (current === target) await requireSettledCustody(adapter, request);
   if (current !== target) {
     if (current !== previous) throw Error('marketplace conflict');
     await verifiedRelease(adapter, request, bytes, false);
@@ -134,8 +138,8 @@ async function requireReleasedHead(adapter, request, previous) {
 
 // Every snapshot is a root commit, so the branch cannot fast-forward to one.
 // The advance commit has the snapshot's tree and the branch's head as its only
-// parent, and the branch moves to it without force. Every read comes before
-// the first write, and nothing is removed from the branch.
+// parent, and the branch moves to it without force. Every precondition read
+// comes before the first write, and nothing is removed from the branch.
 async function advanceExistingMarketplace(adapter, request, bytes, previous, target) {
   requireAdvancePrevious(previous, target);
   await verifiedRelease(adapter, request, bytes, false);
@@ -149,8 +153,7 @@ async function advanceExistingMarketplace(adapter, request, bytes, previous, tar
   const recovering = head !== previous;
   if (recovering) {
     if (head === null || !isAdvance(await adapter.readCommit(head))) throw Error('marketplace conflict');
-    const custody = await adapter.verifyBoundary(request);
-    if (custody?.custody !== 'held' || custody?.inventory !== 'complete' || custody?.candidate !== request.candidate || custody?.attemptSettled !== true) throw Error('custody or prior attempt not settled');
+    await requireSettledCustody(adapter, request);
   }
   await requireReleasedHead(adapter, request, previous);
   if ((await adapter.readCommit(target)).tree !== snapshot.tree) throw Error('hosted snapshot tree differs from the qualified snapshot');

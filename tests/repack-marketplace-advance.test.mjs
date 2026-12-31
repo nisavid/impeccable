@@ -14,16 +14,21 @@ const bytes = Buffer.from('candidate archive');
 const gitEnv = root => ({ PATH: '/usr/bin:/bin', HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' });
 const gitIn = root => (args, input) => execFileSync('/usr/bin/git', args, { cwd: root, env: gitEnv(root), input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
 
-const SNAPSHOT_IDENTITY = 'Fixture Repack <repack@example.invalid> 1795524038 -0530';
+// The author and committer differ in name, email, date and offset.
+const AUTHOR = 'Fixture Repack <repack@example.invalid> 1795524038 -0530', COMMITTER = 'Fixture Committer <committer@example.invalid> 1795531445 +0200';
+const identities = {
+  author: { name: 'Fixture Repack', email: 'repack@example.invalid', date: '2026-11-24T07:10:38-05:30' },
+  committer: { name: 'Fixture Committer', email: 'committer@example.invalid', date: '2026-11-24T16:44:05+02:00' },
+};
 const commitObject = (git, repository, tree, parents, message) => git([`--git-dir=${repository}`, 'hash-object', '-t', 'commit', '-w', '--stdin'],
-  `tree ${tree}\n${parents.map(parent => `parent ${parent}\n`).join('')}author ${SNAPSHOT_IDENTITY}\ncommitter ${SNAPSHOT_IDENTITY}\n\n${message}`);
+  `tree ${tree}\n${parents.map(parent => `parent ${parent}\n`).join('')}author ${AUTHOR}\ncommitter ${COMMITTER}\n\n${message}`);
 
 // Writes a root snapshot commit with a marketplace catalog and one plugin file.
-function snapshot(git, repository, version, { name = 'nisavid-impeccable', plugin = version } = {}) {
+function snapshot(git, repository, version, { name = 'nisavid-impeccable', plugin = version, plugins = [{ name: 'impeccable', version, source: './plugins/impeccable' }] } = {}) {
   const inRepository = (args, input) => git([`--git-dir=${repository}`, ...args], input);
   const blob = text => inRepository(['hash-object', '-w', '--stdin'], text);
   const tree = entries => inRepository(['mktree'], entries.map(([type, id, path]) => `${type === 'tree' ? '040000' : '100644'} ${type} ${id}\t${path}\n`).join(''));
-  const catalogBlob = blob(JSON.stringify({ name, plugins: [{ name: 'impeccable', version, source: './plugins/impeccable' }] }));
+  const catalogBlob = blob(JSON.stringify({ name, plugins }));
   const pluginTree = tree([['blob', blob(JSON.stringify({ version: plugin })), 'plugin.json']]);
   const root = tree([['tree', tree([['blob', catalogBlob, 'marketplace.json']]), '.claude-plugin'], ['tree', tree([['tree', pluginTree, 'impeccable']]), 'plugins']]);
   const commit = commitObject(git, repository, root, [], `Snapshot for impeccable ${version}`);
@@ -60,8 +65,9 @@ test('a branch cannot move to the next root snapshot, and fast-forwards to a com
 // each call's arguments, its standard input, and the names of its environment
 // variables. Faults: `refuse` answers the ref update with 422, `lose` applies
 // it and then fails, `created` replaces fields of the commit it is asked to
-// create, `commits` replaces fields of a commit it reads, and `race` moves the
-// branch just before the ref update.
+// create, `commits` replaces fields of a commit it reads, `trees` answers a
+// tree read with another tree's entries, and `race` and `overtake` move the
+// branch just before and just after the ref update.
 const fakeGh = dir => `#!${process.execPath}
 const fs=require('fs'), path=require('path'), {spawnSync}=require('child_process');
 const a=process.argv.slice(2), d=${JSON.stringify(dir)}, p=a[1]??'', piped=a[a.indexOf('--input')+1]==='-'&&a.includes('--input');
@@ -86,8 +92,8 @@ else if(at==='git/commits'&&method==='POST') { const c={...JSON.parse(body),...f
 else if(at.startsWith('git/refs/')&&method==='PATCH') { const name='refs/'+rest('git/refs/'); if(fault.race) git(['update-ref',name,fault.race]); if(fault.refuse) fail(422,'Reference update refused');
   if(type(fields.sha)!=='commit'||('force' in fields&&typeof fields.force!=='boolean')) fail(422,'Validation Failed');
   const head=git(['rev-parse','--verify','-q',name]); if(!head.ok) fail(422,'Reference does not exist'); if(fields.force!==true&&!git(['merge-base','--is-ancestor',head.text,fields.sha]).ok) fail(422,'Update is not a fast forward');
-  git(['update-ref',name,fields.sha]); if(fault.lose) process.exit(1); out({ref:name,object:{type:'commit',sha:fields.sha}}); }
-else if(at.startsWith('git/trees/')&&method==='GET') { const id=rest('git/trees/'), r=git(['ls-tree',id]); if(!r.ok) fail(404,'Not Found'); out({truncated:false,tree:r.text.split('\\n').map(line=>{const [meta,name]=line.split('\\t'),[,kind,sha]=meta.split(' ');return {path:name,type:kind,sha};})}); }
+  git(['update-ref',name,fields.sha]); if(fault.overtake) git(['update-ref',name,fault.overtake]); if(fault.lose) process.exit(1); out({ref:name,object:{type:'commit',sha:fields.sha}}); }
+else if(at.startsWith('git/trees/')&&method==='GET') { const id=rest('git/trees/'), r=git(['ls-tree',fault.trees?.[id]??id]); if(!r.ok) fail(404,'Not Found'); out({truncated:false,tree:r.text.split('\\n').map(line=>{const [meta,name]=line.split('\\t'),[,kind,sha]=meta.split(' ');return {path:name,type:kind,sha};})}); }
 else if(at.startsWith('git/blobs/')&&method==='GET') { const id=rest('git/blobs/'), r=git(['cat-file','blob',id]); if(!r.ok) fail(404,'Not Found'); out({sha:id,encoding:'base64',content:r.raw.toString('base64').replace(/.{60}/g,'$&\\n')}); }
 else if(at.startsWith('rules/branches/marketplace?')) paged(state.rules.map(type=>({type,ruleset_id:1})));
 else if(at.startsWith('releases?')) paged(state.releases);
@@ -100,13 +106,13 @@ const releaseRow = (id, version) => ({ id, tag_name: `repack-v${version}`, name:
 
 // A fork whose marketplace holds one published release, and a second release
 // that is tagged, published and qualified but not yet on the branch.
-function fork({ held = '4.10.0', next = '4.10.1+from.4.10.0', candidate = {} } = {}) {
+function fork({ held = '4.10.0', next = '4.10.1+from.4.10.0', current: holds = {}, candidate = {} } = {}) {
   const dir = mkdtempSync(join(process.cwd(), '.fixture-advance-'));
   const git = gitIn(dir), local = join(dir, 'local.git'), hosted = join(dir, 'hosted.git');
   const hostedGit = (args, input) => git([`--git-dir=${hosted}`, ...args], input);
   git(['init', '--bare', '-q', local]); git(['init', '--bare', '-q', hosted]);
   const upload = (commit, ref) => git([`--git-dir=${local}`, 'push', '-q', hosted, `${commit}:${ref}`]);
-  const current = snapshot(git, local, held), target = snapshot(git, local, next, candidate);
+  const current = snapshot(git, local, held, holds), target = snapshot(git, local, next, candidate);
   upload(current.commit, `refs/tags/repack-v${held}`); upload(target.commit, `refs/tags/repack-v${next}`); upload(current.commit, REF);
   const state = { releases: [releaseRow(100, held), releaseRow(123, next)], rules: ['deletion', 'non_fast_forward'], faults: {} };
   const save = () => writeFileSync(join(dir, 'state.json'), JSON.stringify(state));
@@ -135,6 +141,9 @@ function fork({ held = '4.10.0', next = '4.10.1+from.4.10.0', candidate = {} } =
     commit: (tree, parents) => commitObject(git, hosted, tree, parents, 'other'),
     head: () => { const refs = hostedGit(['for-each-ref', '--format=%(objectname)', REF]); return refs || null; },
     setHead: commit => hostedGit(commit === null ? ['update-ref', '-d', REF] : ['update-ref', REF, commit]),
+    // A fault that lists the held release's entries for one directory of the
+    // target's tree.
+    otherEntries: path => ({ trees: { [hostedGit(['rev-parse', `${target.commit}:${path}`])]: hostedGit(['rev-parse', `${current.commit}:${path}`]) } }),
     fault: value => { state.faults = value; save(); },
     remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -161,7 +170,7 @@ test('an advance adds one commit with the snapshot tree on the old head, and the
   } finally { f.remove(); }
 });
 
-test('every read comes before the first write, and the branch moves only after the new commit is read back', async () => {
+test('every precondition read comes before the first write, and the branch moves only after the new commit is read back', async () => {
   const f = fork();
   try {
     const log = [];
@@ -169,14 +178,13 @@ test('every read comes before the first write, and the branch moves only after t
     const { head } = await f.run({}, record);
     const { tag, commit } = f.request, held = `repack-v${f.current.version}`, previous = f.current.commit;
     const release = [['verifyBoundary', f.request], ['verifyQualification', f.request], ['readTag', tag], ['readRelease', tag], ['readAssetObservation', 'asset.zip']];
-    const identity = { name: 'Fixture Repack', email: 'repack@example.invalid', date: '2026-11-24T07:10:38-05:30' };
     assert.deepEqual(log, [
       ...release, ['readMarketplaceCandidate', commit],
       ['readMarketplace'],
       ['readCommit', previous], ['readCatalogVersion', f.current.tree], ['readTag', held], ['readCommit', previous], ['readRelease', held],
       ['readCommit', commit],
       ['readMarketplaceRules'],
-      ...release, ['createAdvanceCommit', { tree: f.target.tree, author: identity, committer: identity, message: `Snapshot for impeccable ${f.target.version}` }, previous],
+      ...release, ['createAdvanceCommit', { tree: f.target.tree, ...identities, message: `Snapshot for impeccable ${f.target.version}` }, previous],
       ['readCommit', head],
       ...release, ['fastForwardMarketplace', head],
       ['readMarketplace'], ['verifyMarketplace', head], ...release,
@@ -194,6 +202,8 @@ test('a refused advance sends no ref update and leaves the branch where it was',
     ['reserved version below the held one', { world: { held: '4.11.0' } }, 'reserved version is not above the marketplace version'],
     ['reserved version at the held number', { world: { held: '4.10.1' } }, 'reserved version is not above the marketplace version'],
     ['head tree differs from its tag', { arrange: f => { const other = f.snapshot('4.10.0', { plugin: 'changed' }); f.upload(other.commit, 'refs/heads/other'); f.setHead(other.commit); f.request.previous = other.commit; } }, 'marketplace head differs from its tagged release'],
+    ['held catalog offers another plugin', { world: { current: { plugins: [{ name: 'other', version: '4.10.0', source: './plugins/impeccable' }] } } }, 'marketplace catalog unrecognized'],
+    ['held catalog offers a second plugin', { world: { current: { plugins: ['impeccable', 'other'].map(name => ({ name, version: '4.10.0', source: './plugins/impeccable' })) } } }, 'marketplace catalog unrecognized'],
     ['held release has no tag', { arrange: f => f.hostedGit(['update-ref', '-d', 'refs/tags/repack-v4.10.0']) }, 'marketplace head differs from its tagged release'],
     ['held release is a draft', { arrange: f => { f.state.releases[0].draft = true; f.save(); } }, 'marketplace head has no published release'],
     ['held release is absent', { arrange: f => { f.state.releases.shift(); f.save(); } }, 'marketplace head has no published release'],
@@ -262,10 +272,43 @@ test('an update that lands and loses its response is accepted only once settled,
     assert.deepEqual(await f.run({ boundary: f.boundary(true) }), { outcome: 'marketplace-verified', head, snapshot: f.target.commit, previous: f.current.commit });
     assert.equal(f.writes().length, sent);
     assert.equal(f.head(), head);
-    // A settled retry still runs the reads against the previous commit.
-    f.state.rules = []; f.save();
-    await assert.rejects(f.run({ boundary: f.boundary(true) }), /marketplace branch rules missing/);
+    // A settled retry still runs the reads against the previous commit, and
+    // the final checks, and writes nothing when one of them stops it.
+    const refused = async stop => {
+      await assert.rejects(f.run({ boundary: f.boundary(true) }), error => { assert.equal(error.message, stop); return true; });
+      assert.equal(f.writes().length, sent, stop);
+      assert.equal(f.head(), head, stop);
+    };
+    f.fault({ commits: { [f.target.commit]: { tree: { sha: f.current.tree } } } });
+    await refused('hosted snapshot tree differs from the qualified snapshot');
+    f.fault(f.otherEntries('plugins'));
+    await refused('marketplace catalog readback failed');
+    f.fault({});
+    f.state.releases[0].draft = true; f.save();
+    await refused('marketplace head has no published release');
+    f.state.releases[0].draft = false; f.state.rules = []; f.save();
+    await refused('marketplace branch rules missing');
   } finally { f.remove(); }
+});
+
+test('after the branch moves, a head or hosted tree that differs from the advance stops the act', async () => {
+  for (const [name, fault, stop] of [
+    ['the head reads back as another commit', f => ({ overtake: f.commit(f.current.tree, [f.current.commit]) }), 'marketplace readback failed'],
+    ['the hosted tree has another catalog blob', f => f.otherEntries('.claude-plugin'), 'marketplace catalog readback failed'],
+    ['the hosted tree has another plugin tree', f => f.otherEntries('plugins'), 'marketplace catalog readback failed'],
+  ]) {
+    const f = fork();
+    try {
+      f.fault(fault(f));
+      await assert.rejects(f.run(), error => { assert.equal(error.message, stop, name); return true; });
+      // The advance landed, so only the readback stopped the act.
+      const [, update, ...others] = f.writes();
+      assert.deepEqual(others, [], name);
+      const { sha } = ghRequest(update.args).fields;
+      assert.equal(f.hostedGit(['show', '-s', '--format=%T %P', sha]), `${f.target.tree} ${f.current.commit}`, name);
+      if (!f.state.faults.overtake) assert.equal(f.head(), sha, name);
+    } finally { f.remove(); }
+  }
 });
 
 test('the two writes have their exact form, sit between provider checks, and carry no token variable', async () => {
@@ -278,8 +321,7 @@ test('the two writes have their exact form, sit between provider checks, and car
     const [create, update, ...others] = f.writes();
     assert.deepEqual(others, []);
     assert.deepEqual(create.args, ['api', 'repos/nisavid/impeccable/git/commits', '--method', 'POST', '-H', 'Content-Type: application/json', '--input', '-']);
-    const identity = { name: 'Fixture Repack', email: 'repack@example.invalid', date: '2026-11-24T07:10:38-05:30' };
-    assert.deepEqual(JSON.parse(create.body), { message: `Snapshot for impeccable ${f.target.version}`, tree: f.target.tree, parents: [f.current.commit], author: identity, committer: identity });
+    assert.deepEqual(JSON.parse(create.body), { message: `Snapshot for impeccable ${f.target.version}`, tree: f.target.tree, parents: [f.current.commit], ...identities });
     assert.deepEqual(update.args, ['api', 'repos/nisavid/impeccable/git/refs/heads/marketplace', '--method', 'PATCH', '-f', `sha=${head}`, '-F', 'force=false']);
     assert.deepEqual(ghRequest(update.args), { method: 'PATCH', fields: { sha: head, force: false } });
     const calls = f.calls();

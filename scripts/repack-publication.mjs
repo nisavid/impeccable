@@ -56,9 +56,9 @@ export async function runPublicationCli(args, adapterFactory = githubAdapter) {
   const boundRequest = bindObjectInventory(act, req, needsObjects ? pin(req.objectInventory) : undefined);
   const qualifies = value => value !== null && typeof value === 'object' && value.candidate === req.candidate && value.qualified === true && value.snapshot === req.commit && value.archiveSha256 === req.assetSha256;
   if (['publish', 'marketplace'].includes(act) && !qualifies(pin(req.qualification))) throw Error('qualification evidence unavailable');
-  // A present `previous` makes this an advance of the existing branch. An act
-  // also refuses a request that leaves `previous` out; `check` does not.
-  if (act === 'marketplace' && req.previous !== null && req.previous !== undefined) requireAdvancePrevious(req.previous, req.target);
+  // Only an explicit null creates the branch. Anything else, a missing
+  // `previous` included, must name the commit an advance starts from.
+  if (act === 'marketplace' && req.previous !== null) requireAdvancePrevious(req.previous, req.target);
   validateReleaseTarget({ repository: req.repository, remote: req.remote, request: boundRequest });
   // The tag transport and the marketplace preflight isolate the objects
   // themselves; draft has no later isolation, so it runs check's here.

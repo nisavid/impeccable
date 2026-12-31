@@ -52,7 +52,7 @@ function actRequest(dir, operation, { version, rows = () => [], at = observedAt 
   const inventory = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit, objects }));
   const qualification = Buffer.from(JSON.stringify({ candidate: ident.candidate, qualified: true, snapshot: commit, archiveSha256: sha256(asset), releaseId: 123, assetId: 456 }));
   fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), inventory); fs.writeFileSync(join(dir, 'asset.zip'), asset); fs.writeFileSync(join(dir, 'qualification.json'), qualification);
-  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) }, qualification: { path: join(dir, 'qualification.json'), sha256: sha256(qualification) } };
+  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) }, qualification: { path: join(dir, 'qualification.json'), sha256: sha256(qualification) }, ...(operation === 'marketplace' ? { previous: null } : {}) };
   const file = join(dir, 'request.json'); fs.writeFileSync(file, JSON.stringify(request));
   return { file, request };
 }
@@ -334,7 +334,7 @@ test('an advance request names a full previous commit other than its target, for
   try {
     const { file, request } = actRequest(dir, 'marketplace');
     const put = previous => fs.writeFileSync(file, JSON.stringify({ ...request, target: request.commit, previous }));
-    for (const [previous, stop] of [['', /^invalid previous/], ['b'.repeat(39), /^invalid previous/], ['repack-v4.9.0', /^invalid previous/], [false, /^invalid previous/], [request.commit, /^previous marketplace commit is the target$/]]) {
+    for (const [previous, stop] of [[undefined, /^invalid previous/], ['', /^invalid previous/], ['b'.repeat(39), /^invalid previous/], ['repack-v4.9.0', /^invalid previous/], [false, /^invalid previous/], [request.commit, /^previous marketplace commit is the target$/]]) {
       put(previous);
       for (const operation of ['check', 'marketplace']) await assert.rejects(runPublicationCli([operation, file, ...approved(file)], noAdapter), error => stop.test(error.message), `${operation} ${previous}`);
     }
