@@ -1,5 +1,7 @@
 ## Before opening
 
+> **In this fork (`nisavid/impeccable`), skip this section.** The issue-first rule and the names in it apply to upstream `pbakaus/impeccable`. See **Fork scope** in `AGENTS.md`.
+
 This repo is issue-first for outside contributions. If you are not `pbakaus` or `abdulwahabone`, please link the issue where a maintainer approved or requested this PR. Unsolicited PRs may be closed without review.
 
 - Linked issue:

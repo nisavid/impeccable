@@ -18,3 +18,6 @@ A published version of the repack, distinct from its upstream baseline. A packag
 
 **Qualified marketplace snapshot**:
 The catalog and plugin payload that have passed the selected publication checks. Availability of this snapshot does not establish that a consumer has synchronized or loaded it.
+
+**Delivery record**:
+The exposure-inventory entry for one private delivery of a candidate. It carries the full allocated `version` and the reservation's digest as `reservationSha256`. It may carry the reservation's `inputsSha256`. It carries `archiveSha256` only when the delivered bytes are the portable archive.

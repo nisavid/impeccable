@@ -7,7 +7,7 @@ The [acceptance plan](../repack-acceptance-plan.md) requires an observation on t
 The upload is a private account delivery. It is not a hosted release attempt, it is not the hosted exposure before which ADR 0001 requires a tag, and it has no hosted tag. It carries the retained portable archive byte for byte. Exposure starts at the upload. Before the archive is transferred:
 
 1. The version is reserved and the candidate record is retained.
-2. The delivery is entered in the exposure inventory as a private account delivery. That entry is the delivery record, and its `version` is the full allocated manifest version.
+2. The delivery is entered in the exposure inventory as a private account delivery. That entry is the delivery record, and its `version` is the full allocated manifest version. It must also carry the shared reservation's digest as `reservationSha256`; it may carry that reservation's `inputsSha256`; and it carries `archiveSha256` only when the delivered bytes are the portable archive, never a digest of another output. A record at the candidate's version without that reservation digest, or with another, is not an exposure of the same candidate.
 3. The delivery owner establishes who can receive or use the archive under the selected upload settings. A personal upload within a workspace the operator controls qualifies if access is confined to the operator. A default that makes the plugin available to workspace members makes the upload workspace-wide distribution, which requires the hosted tag before upload. If the audience cannot be established, the delivery stops before transfer. A later reach check can verify the audience but does not replace this step, because exposure has already occurred by then.
 
 A public release, a marketplace listing, workspace-wide distribution, and any import from a repository stay under the hosted rule: each requires the immutable `repack-v<full-package-version>` tag first, as ADR 0001 and the procedure require. Delivery to any other account or workspace is outside this decision.
@@ -25,3 +25,5 @@ The candidate's version must also be a greater numeric version than every versio
 ## Alternative
 
 If this rule is not accepted, the alternative is the hosted tag: the candidate's immutable `repack-v<full-package-version>` tag, made before the upload with the reviewed publication commands. Those commands stay held, so under that alternative the delivery waits for them.
+
+A check by order was also considered and declined: it would accept a version exposed after the inventory is collected if the candidate still ordered above it. Every release path reserves through one allocator, above every version already exposed, so a late exposure of a lower version is unexpected, and the right response is to stop and reconcile, whatever the numbers say.
