@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  applyManualEditBatchToSource,
   htmlToJsx,
   isExpectedGenerationCancellation,
   normalizeVariantOutput,
@@ -232,4 +236,49 @@ describe('live-e2e agent output translation', () => {
     const result = normalizeVariantOutput(original, { styleMode: 'scoped' });
     assert.equal(result, original);
   });
+});
+
+// Exercises applyCoupledSourceKeyRenames via applyManualEditBatchToSource.
+// Both quote styles normalize to JSON strings so arbitrary labels stay intact.
+describe('live-e2e agent source-key renames', () => {
+  const cases = [
+    ['a trailing backslash', 'Label\\'],
+    ['quotes', 'The "Pro" plan\'s price'],
+    ['a replacement pattern', 'Save $& more'],
+    ['a line break', 'Two\nlines'],
+    ['a quote followed by the old name', '12"Label'],
+  ];
+
+  for (const [description, name] of cases) {
+    it(`renames single- and double-quoted keys to a name with ${description}`, async () => {
+      const tmp = mkdtempSync(join(tmpdir(), 'impeccable-key-rename-'));
+      try {
+        mkdirSync(join(tmp, 'src'));
+        writeFileSync(join(tmp, 'src/page.html'), '<h1>Label</h1>\n');
+        writeFileSync(join(tmp, 'src/keys.js'), "({ 'Label': 1 });\n({ \"Label\": 2 });\n");
+
+        const result = await applyManualEditBatchToSource({
+          entries: [{
+            id: 'entry-a',
+            ops: [{
+              ref: 'title',
+              originalText: 'Label',
+              newText: name,
+              sourceHint: { file: 'src/page.html', line: 1 },
+            }],
+          }],
+          candidates: [{ entryId: 'entry-a', ref: 'title', objectKeyMatches: [{ file: 'src/keys.js' }] }],
+        }, { tmp });
+
+        assert.equal(result.status, 'done');
+        const key = JSON.stringify(name);
+        assert.equal(
+          readFileSync(join(tmp, 'src/keys.js'), 'utf-8'),
+          `({ ${key}: 1 });\n({ ${key}: 2 });\n`,
+        );
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+  }
 });

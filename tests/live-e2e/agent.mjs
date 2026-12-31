@@ -1326,8 +1326,9 @@ function applyCoupledSourceKeyRenames(line, keyRenames) {
   let out = line;
   for (const { from, to } of keyRenames || []) {
     const escaped = escapeRegExp(from);
-    out = out.replace(new RegExp(`'${escaped}'(?=\\s*:)`), `'${to.replace(/'/g, "\\'")}'`);
-    out = out.replace(new RegExp(`"${escaped}"(?=\\s*:)`), `"${to.replace(/"/g, '\\"')}"`);
+    out = out.replace(new RegExp(`'${escaped}'(?=\\s*:)`), () => JSON.stringify(to));
+    // Skip \" so this pass does not rewrite inside a key the first pass wrote.
+    out = out.replace(new RegExp(`(?<!\\\\)"${escaped}"(?=\\s*:)`), () => JSON.stringify(to));
   }
   return out;
 }
