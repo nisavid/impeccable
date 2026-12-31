@@ -25,10 +25,23 @@ export function inventory(files) {
     .map(file => ({ path: file.name, mode: file.mode, size: file.bytes.length, sha256: hash(file.bytes) }));
 }
 
-// Files the capability gate treats as runtime: everything under scripts/ and
+// The repository that every generated manifest names.
+export const FORK_REPOSITORY_URL = 'https://github.com/nisavid/impeccable';
+
+// Skill files that every package needs, whatever the policy enrolls.
+export const REQUIRED_SKILL_FILES = ['SKILL.md', 'scripts/impeccable', 'scripts/impeccable.cmd', 'scripts/VERSION'];
+
+// The digest a reservation carries as binding.inputsSha256.
+export const inputsDigest = ({ pin, policy }) => hash(jsonBytes({ pin, policy }));
+
+// Defines the policy's `runtimeFiles` inventory: everything under scripts/ and
 // agents/ in the skill tree, plus executable extensions anywhere.
 export const isRuntimeFile = name => name.startsWith('scripts/') || name.startsWith('agents/') ||
   /\.(?:js|mjs|cjs|sh|cmd|bat|ps1|py|rb|pl|wasm|exe|dll|so|dylib)$/.test(name);
+
+// The skill files the capability gate binds: runtime files, and every other
+// file with an executable bit.
+export const isGatedFile = file => isRuntimeFile(file.name) || (file.mode & 0o111) !== 0;
 
 export function requireSkillIdentity(skill) {
   const files = new Map(skill.map(file => [file.name, file]));

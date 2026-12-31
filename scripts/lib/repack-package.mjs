@@ -1,13 +1,13 @@
 import { createPublicKey, verify } from 'node:crypto';
 import { readZip, writeZip, safePath } from './repack-zip.mjs';
 import { signaturePayload } from '../sign-bundle.mjs';
-import { allocateVersion } from './repack-version.mjs';
-import { checkedFile, digest, fail, hash, inventory, isRuntimeFile, jsonBytes, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
+import { allocateVersion, parseStableVersion } from './repack-version.mjs';
+import { checkedFile, digest, fail, FORK_REPOSITORY_URL, hash, inputsDigest, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 import { buildClaudePackage } from './repack-claude.mjs';
 
 export { jsonBytes };
 function commit(value) {
-  if (!/^[0-9a-f]{40}$/.test(value)) fail('Invalid pinned Git object.');
+  if (typeof value !== 'string' || !/^[0-9a-f]{40}$/.test(value)) fail('Invalid pinned Git object.');
 }
 
 // Every source-commit file is pinned as {path, mode, sha256}: the portable
@@ -30,7 +30,8 @@ export function sourcePins(pin, policy) {
 export function verifyInputs({ universal, signature, sources, pin, policy, procedureRevision }) {
   if (pin?.schema !== 1 || policy?.schema !== 1 || pin.repository !== policy.repository || pin.repository !== 'pbakaus/impeccable') fail('Unsupported publisher or input schema.');
   if (typeof policy.license !== 'string' || !policy.license || !/^[a-z0-9-]{1,64}$/.test(policy.keyId)) fail('Accepted license and signing identity are required.');
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(pin.version) || pin.tag !== `skill-v${pin.version}` || !Number.isSafeInteger(pin.releaseId) || pin.releaseId <= 0) fail('Pinned release tag or identity disagrees.');
+  parseStableVersion(pin.version);
+  if (pin.tag !== `skill-v${pin.version}` || !Number.isSafeInteger(pin.releaseId) || pin.releaseId <= 0) fail('Pinned release tag or identity disagrees.');
   commit(pin.tagObject); commit(pin.commit); commit(procedureRevision);
   if (!Array.isArray(pin.assets) || pin.assets.length !== 2 || new Set(pin.assets.map(asset => asset.id)).size !== 2) fail('Expected exact signed asset inventory.');
   for (const [name, bytes] of [['universal.zip', universal], ['universal.zip.sig.json', signature]]) {
@@ -144,7 +145,7 @@ function validateRuntimeBaseline(gated, files, baseline) {
 function validateSkill(skill, policy) {
   const files = new Map(skill.map(file => [file.name, file]));
   if (![policy.requiredSkillFiles, policy.executableFiles, policy.runtimeFiles, policy.runtimeOrigins].every(Array.isArray)) fail('Complete upstream capability enrollment required.');
-  for (const name of ['SKILL.md', 'scripts/impeccable', 'scripts/impeccable.cmd', 'scripts/VERSION', ...policy.requiredSkillFiles]) checkedFile(files, safePath(name));
+  for (const name of [...REQUIRED_SKILL_FILES, ...policy.requiredSkillFiles]) checkedFile(files, safePath(name));
   requireSkillIdentity(skill);
   const executables = skill.filter(file => file.mode & 0o111).map(file => file.name).sort();
   same(executables, [...policy.executableFiles].sort(), 'Upstream executable inventory changed; review capabilities.');
@@ -154,7 +155,7 @@ function validateSkill(skill, policy) {
   // content baseline covers the same files except the engine identity files,
   // so an enrolled executable outside the runtime paths cannot change bytes
   // unnoticed. The runtimeFiles inventory itself is unchanged.
-  const gated = skill.filter(file => isRuntimeFile(file.name) || file.mode & 0o111);
+  const gated = skill.filter(isGatedFile);
   const origins = [...new Set(gated.flatMap(file => [...file.bytes.toString('utf8').matchAll(/https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?/g)].map(match => match[0])))].sort();
   same(origins, [...policy.runtimeOrigins].sort(), 'Upstream literal runtime origins changed; review capabilities.');
   const runtimeBaselineSha256 = validateRuntimeBaseline(gated, files, policy.runtimeBaseline);
@@ -165,7 +166,7 @@ function validateSkill(skill, policy) {
 
 export function buildCandidate(input) {
   const { pin, policy, version, procedureRevision, reservation } = input;
-  if (reservation?.schema !== 1 || reservation.upstream !== pin.version || reservation.version !== version || reservation.binding?.procedureRevision !== procedureRevision || reservation.binding.inputsSha256 !== hash(jsonBytes({ pin, policy })) || reservation.exposureInventorySha256 !== hash(jsonBytes(reservation.exposureInventory)) || allocateVersion(pin.version, reservation.exposureInventory, { advance: reservation.advance }) !== version) fail('Reservation does not bind this allocation, procedure, and input identity.');
+  if (reservation?.schema !== 1 || reservation.upstream !== pin.version || reservation.version !== version || reservation.binding?.procedureRevision !== procedureRevision || reservation.binding.inputsSha256 !== inputsDigest({ pin, policy }) || reservation.exposureInventorySha256 !== hash(jsonBytes(reservation.exposureInventory)) || allocateVersion(pin.version, reservation.exposureInventory, { advance: reservation.advance }) !== version) fail('Reservation does not bind this allocation, procedure, and input identity.');
   return assembleCandidate(input);
 }
 
@@ -177,7 +178,7 @@ export function checkEnrollment(input) {
   const result = assembleCandidate({ ...input, version: pin?.version, reservation: null });
   return {
     schema: 1, upstream: { version: pin.version, tag: pin.tag, commit: pin.commit }, procedureRevision,
-    inputsSha256: hash(jsonBytes({ pin, policy })), policySha256: result.candidate.policySha256,
+    inputsSha256: inputsDigest({ pin, policy }), policySha256: result.candidate.policySha256,
     claude: Boolean(result.claude), ...(result.claude && { pluginTree: result.candidate.claude.pluginTree }), observedEngine: result.candidate.observedEngine, checks: result.candidate.checks,
   };
 }
@@ -197,7 +198,7 @@ function assembleCandidate(input) {
   if (Object.keys(manifest).some(key => !allowed.includes(key)) || manifest.name !== 'impeccable' || manifest.version !== pin.version || typeof manifest.description !== 'string' || !manifest.description || typeof manifest.author?.name !== 'string' || Object.entries(manifest.author).some(([key, value]) => !['name', 'email', 'url'].includes(key) || typeof value !== 'string') || typeof manifest.homepage !== 'string' || !manifest.homepage.startsWith('https://') || manifest.repository !== 'https://github.com/pbakaus/impeccable' || invalidLicense || invalidKeywords) fail('Malformed or unsupported upstream manifest.');
   const metadata = Object.fromEntries(['name', 'description', 'author', 'homepage', 'keywords'].filter(key => key in manifest).map(key => [key, manifest[key]]));
   metadata.version = version;
-  metadata.repository = 'https://github.com/nisavid/impeccable';
+  metadata.repository = FORK_REPOSITORY_URL;
   metadata.license = policy.license;
   const overlay = { ...metadata, skills: './skills/', hooks: './hooks/hooks.json', interface: { displayName: 'Impeccable', shortDescription: 'Design and refine interfaces', developerName: manifest.author.name, websiteURL: manifest.homepage, composerIcon: './assets/icon.png', logo: './assets/icon.png' } };
   const root = { $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', ...metadata, extensions: { 'com.openai': overlay } };

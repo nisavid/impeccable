@@ -369,6 +369,34 @@ test('rejects corrupt assets, changed input bindings, changed trust and unsuppor
   }), /manifest/);
 });
 
+test('requires pinned Git objects to be strings and the upstream version to be one the allocator accepts', () => {
+  for (const field of ['commit', 'tagObject']) {
+    const input = fixture();
+    input.pin[field] = [input.pin[field]];
+    assert.throws(() => verifyInputs(input), { message: 'Invalid pinned Git object.' }, field);
+  }
+  const revision = fixture();
+  revision.procedureRevision = [revision.procedureRevision];
+  assert.throws(() => verifyInputs(revision), { message: 'Invalid pinned Git object.' });
+  const unsafe = fixture();
+  unsafe.pin.version = '4.8.9007199254740992';
+  unsafe.pin.tag = `skill-v${unsafe.pin.version}`;
+  assert.throws(() => verifyInputs(unsafe), { message: 'Version exceeds safe integer range.' });
+});
+
+test('fixture provider copies do not share buffers', () => {
+  const launcher = entries => entries.find(entry => entry.name.endsWith('scripts/impeccable'));
+  let codex;
+  fixture(skills => { codex = launcher(skills); }, [], { changeClaude: ({ archive, sources }) => {
+    const copies = [codex, launcher(archive.skill), launcher(sources)];
+    const original = Buffer.from(codex.bytes);
+    for (const [index, copy] of copies.entries()) {
+      copy.bytes[index] ^= 1;
+      for (const other of copies.slice(index + 1)) assert.deepEqual(other.bytes, original);
+    }
+  } });
+});
+
 test('requires complete signed support tree and reviewed hook and runtime enrollment', () => {
   const input = fixture();
   input.policy.requiredSkillFiles.push('reference/missing.md');

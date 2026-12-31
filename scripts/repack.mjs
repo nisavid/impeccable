@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSy
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCandidate, checkEnrollment, jsonBytes, sourcePins } from './lib/repack-package.mjs';
+import { inputsDigest } from './lib/repack-common.mjs';
 import { safePath } from './lib/repack-zip.mjs';
 import { CLAUDE_MARKETPLACE_DIRECTORY } from './lib/repack-claude.mjs';
 import { commitSnapshot } from './lib/repack-git-commit.mjs';
@@ -136,7 +137,7 @@ export function loadBuildRequest(filename) {
   const loaded = readRequest(filename);
   const { request, resolve, pin, policy } = loaded;
   const { reservation } = readReservation(resolve(request.reservation));
-  if (reservation.schema !== 1 || reservation.upstream !== pin.version || reservation.binding?.inputsSha256 !== sha256(jsonBytes({ pin, policy })) || !/^[0-9a-f]{64}$/.test(reservation.exposureInventorySha256)) throw new Error('Reservation does not bind these pinned inputs and enrolled policy.');
+  if (reservation.schema !== 1 || reservation.upstream !== pin.version || reservation.binding?.inputsSha256 !== inputsDigest({ pin, policy }) || !/^[0-9a-f]{64}$/.test(reservation.exposureInventorySha256)) throw new Error('Reservation does not bind these pinned inputs and enrolled policy.');
   const { procedureRevision } = request;
   if (!isProcedureRevision(procedureRevision) || reservation.binding.procedureRevision !== procedureRevision) {
     throw new Error('Procedure revision must be supplied and match the reservation.');
