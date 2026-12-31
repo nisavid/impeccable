@@ -273,7 +273,7 @@ test('a refused advance sends no ref update and leaves the branch where it was',
       arrange(f);
       // Settled custody would admit a matching head, so it hides no refusal.
       const before = f.head();
-      await assert.rejects(f.run({ boundary: f.boundary(true), ...options(f) }), error => { assert.equal(error.message, stop, name); return true; });
+      await assert.rejects(f.run({ boundary: f.boundary(true), ...options(f) }), error => { assert.equal(error.message, stop, name); return true; }, name);
       assert.deepEqual(f.refUpdates(), [], name);
       assert.equal(f.writes().length, commits, name);
       assert.equal(f.head(), before, name);

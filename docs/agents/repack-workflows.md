@@ -4,8 +4,9 @@
 stable skill release that this fork hasn't republished. If a reviewed
 enrollment covers that release, it builds and validates a repack candidate.
 
-**The workflow is not active, and it cannot publish yet.** Its schedule is
-commented out, and its publish job stops with an error before any write. See
+**The workflow does not run on a schedule, and it cannot publish yet.** Its
+schedule is commented out, and its publish job stops with an error before any
+write. See
 [Turn it on](#turn-it-on) for what each step still needs.
 
 **Even with every step there done, upstream releases will not flow through
@@ -115,7 +116,7 @@ prerequisites. None is fully met as of 2026-12-31:
 
 | Prerequisite | Current state |
 | --- | --- |
-| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and [#55](https://github.com/nisavid/impeccable/pull/55), [#56](https://github.com/nisavid/impeccable/pull/56), and the advance route ([#30](https://github.com/nisavid/impeccable/issues/30)) have also changed the publication scripts. No release has been qualified with the changed procedure, and the advance route has not been used on GitHub. [#58](https://github.com/nisavid/impeccable/pull/58) merged this workflow, and #10 stays open. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
+| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and so has [#56](https://github.com/nisavid/impeccable/pull/56), which also changed `scripts/repack.mjs` and shared modules, among them one that the publication scripts import. [#55](https://github.com/nisavid/impeccable/pull/55) and the advance route ([#30](https://github.com/nisavid/impeccable/issues/30)) have changed the publication scripts. No release has been qualified with the changed procedure, and the advance route has not been used on GitHub. [#58](https://github.com/nisavid/impeccable/pull/58) merged this workflow, and #10 stays open. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
 | Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags, and block deleting or force-pushing `marketplace`. The [publication commands](../repack-publication-commands.md) can advance `marketplace` by a fast-forward, but no release has used that route yet. It is part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
 | Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
 
