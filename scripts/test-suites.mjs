@@ -167,6 +167,7 @@ export const SUITES = {
       /^scripts\/build-extension\.js$/,
       /^scripts\/lib\/extension-manifests\.js$/,
       /^tests\/extension-(account|build|checks|report|popup|walks|live|loop|agent|agent-pro)\.test\.mjs$/,
+      /^tests\/lib\/wasm-tool-fixture-harness\.mjs$/,
       /^browser-bundle\//,
       // Everything `cargo xtask bundle` reads: the rules and the registry
       // rows (core, foundation), the wasm module (wasm), the assembly and the
@@ -181,7 +182,7 @@ export const SUITES = {
     commands: [
       {
         runner: 'node',
-        files: ['tests/extension-build.test.mjs', 'tests/extension-checks.test.mjs', 'tests/extension-report.test.mjs', 'tests/extension-popup.test.mjs', 'tests/extension-walks.test.mjs', 'tests/extension-account.test.mjs', 'tests/extension-agent.test.mjs', 'tests/extension-agent-pro.test.mjs', 'tests/extension-live.test.mjs', 'tests/extension-loop.test.mjs'],
+        files: ['tests/extension-build.test.mjs', 'tests/extension-checks.test.mjs', 'tests/extension-report.test.mjs', 'tests/extension-popup.test.mjs', 'tests/extension-walks.test.mjs', 'tests/extension-account.test.mjs', 'tests/extension-agent.test.mjs', 'tests/extension-agent-pro.test.mjs', 'tests/extension-live.test.mjs', 'tests/extension-loop.test.mjs', 'tests/ext-diff.test.mjs', 'tests/wasm-tools-fixture-server.test.mjs'],
       },
     ],
   },

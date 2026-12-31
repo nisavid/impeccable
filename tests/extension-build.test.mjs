@@ -1,12 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
+import { zipEntries } from '../scripts/lib/archive-patch.mjs';
 import { stageFirefox, stageReviewerTest, stageStore } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -191,6 +193,48 @@ describe('extension packaging', () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('packages extension zips without shell-interpreting checkout paths', { skip: process.platform === 'win32' && 'POSIX shell metacharacters in directory names' }, () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'impeccable-build-ext-'));
+    try {
+      const repoDir = path.join(tmp, "repo $(touch pwned) `touch pwned2` $INJECT_VAR 'q'");
+      mkdirSync(path.join(repoDir, 'scripts', 'lib'), { recursive: true });
+      writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ type: 'module' }));
+      copyFileSync(path.join(ROOT, 'scripts', 'build-extension.js'), path.join(repoDir, 'scripts', 'build-extension.js'));
+      copyFileSync(path.join(ROOT, 'scripts', 'lib', 'extension-manifests.js'), path.join(repoDir, 'scripts', 'lib', 'extension-manifests.js'));
+      cpSync(path.join(ROOT, 'extension'), path.join(repoDir, 'extension'), {
+        recursive: true,
+        filter: (src) => path.basename(src) !== 'detector',
+      });
+      const detectorDir = path.join(repoDir, 'extension', 'detector');
+      mkdirSync(detectorDir, { recursive: true });
+      for (const piece of ['core.js', 'core_bg.wasm', 'snapshot.js', 'overlay.js']) {
+        writeFileSync(path.join(detectorDir, piece), 'stub');
+      }
+      writeFileSync(path.join(detectorDir, 'antipatterns.json'), '[]');
+
+      const result = spawnSync(process.execPath, [path.join(repoDir, 'scripts', 'build-extension.js')], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        timeout: 30000,
+        env: { ...process.env, IMPECCABLE_EXTENSION_SKIP_BUNDLE: '1', INJECT_VAR: 'expanded' },
+      });
+
+      for (const stage of ['extension-chrome', 'extension-reviewer-test', 'extension-firefox']) {
+        assert.equal(existsSync(path.join(repoDir, 'dist', stage, 'pwned')), false, `command substitution ran in ${stage}`);
+        assert.equal(existsSync(path.join(repoDir, 'dist', stage, 'pwned2')), false, `backtick substitution ran in ${stage}`);
+      }
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      for (const archive of ['extension.zip', 'extension-reviewer-test.zip', 'extension-firefox.zip']) {
+        const archivePath = path.join(repoDir, 'dist', archive);
+        assert.equal(existsSync(archivePath), true, `missing ${archive}`);
+        const entries = zipEntries(readFileSync(archivePath)).map((e) => e.name);
+        assert.ok(entries.includes('manifest.json'), `${archive} missing manifest.json`);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

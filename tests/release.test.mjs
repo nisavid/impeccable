@@ -458,6 +458,59 @@ describe('release.mjs guards', () => {
     assert.match(tweetMatch[2], /• Loader contract pinned/);
   });
 
+  it('decodes HTML entities once in release notes and tweet highlights without double-decoding', () => {
+    write('site/pages/changelog.astro', CHANGELOG.replace(
+      '<li><strong>Loader contract pinned.</strong> Uses <code>plugin.json</code> checks &amp; a <a href="https://example.com/docs">guide</a>.</li>',
+      '<li><strong>Preserve <code>&amp;lt;tag&amp;gt;</code> &amp; <code>&amp;quot;</code> &amp; <code>&amp;#39;</code>.</strong> Keeps <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;quot;</code>, <code>&amp;#39;</code>, <code>&amp;times;</code>, and <code>&amp;amp;</code> literal while decoding &lt;b&gt; &quot;q&quot; &#39;s&#39; &times; &amp; once.</li>',
+    ));
+    git(workDir, 'commit', '-qam', 'escaped entities in changelog');
+    git(workDir, 'push', '-q', 'origin', 'main');
+
+    const { code, stdout, stderr } = runRelease(workDir, 'skill');
+    assert.equal(code, 0, stderr || stdout);
+    assert.ok(
+      stdout.includes('- **Preserve `&lt;tag&gt;` & `&quot;` & `&#39;`.** Keeps `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&times;`, and `&amp;` literal while decoding <b> "q" \'s\' × & once.'),
+      `release notes double-decoded entities:\n${stdout}`,
+    );
+    const tweetMatch = stdout.match(/--- Tweet \(\d+\/280 chars\)[^\n]*---\n([\s\S]*?)\n--- end tweet ---/);
+    assert.ok(tweetMatch, `no tweet block in output:\n${stdout}`);
+    assert.ok(
+      tweetMatch[1].includes('• Preserve &lt;tag&gt; & &quot; & &#39;'),
+      `tweet highlight double-decoded entities:\n${tweetMatch[1]}`,
+    );
+  });
+
+  it('decodes HTML entities once when preparing entry text for the pre-launch copy check', () => {
+    const captureFile = path.join(root, 'captured-entry-text.txt');
+    const gatesSrc = fs.readFileSync(path.join(workDir, 'scripts', 'release-gates.mjs'), 'utf8');
+    write('scripts/release-gates-real.mjs', gatesSrc);
+    write('scripts/release-gates.mjs', [
+      "import { writeFileSync } from 'node:fs';",
+      "import { prelaunchCopyGate as realGate } from './release-gates-real.mjs';",
+      "export { lockGate, proKeyringGate, signInOffered, workspaceVersion } from './release-gates-real.mjs';",
+      `export function prelaunchCopyGate(text, opts) { writeFileSync(${JSON.stringify(captureFile)}, text); return realGate(text, opts); }`,
+    ].join('\n'));
+    write('site/pages/changelog.astro', CHANGELOG.replace(
+      '<li><strong>Loader contract pinned.</strong> Uses <code>plugin.json</code> checks &amp; a <a href="https://example.com/docs">guide</a>.</li>',
+      '<li><strong>Check entities.</strong> Keeps &amp;lt;b&amp;gt; &amp;quot;q&amp;quot; &amp;#39;s&amp;#39; &amp;nbsp; &amp;amp; literal and decodes &lt;i&gt; &quot;a&quot; &#39;b&#39; c&nbsp;d &amp; once.</li>',
+    ));
+    git(workDir, 'add', '-A');
+    git(workDir, 'commit', '-qm', 'capture entryText');
+    git(workDir, 'push', '-q', 'origin', 'main');
+
+    try {
+      const { code, stdout, stderr } = runRelease(workDir, 'skill');
+      assert.equal(code, 0, stderr || stdout);
+      const entryText = fs.readFileSync(captureFile, 'utf8');
+      assert.ok(
+        entryText.includes('Check entities. Keeps &lt;b&gt; &quot;q&quot; &#39;s&#39; &nbsp; &amp; literal and decodes <i> "a" \'b\' c d & once.'),
+        `entryText double-decoded entities:\n${entryText}`,
+      );
+    } finally {
+      fs.rmSync(captureFile, { force: true });
+    }
+  });
+
   it('matches the prefixed changelog label for the CLI component', () => {
     const { code, stdout } = runRelease(workDir, 'cli');
     assert.equal(code, 0, stdout);

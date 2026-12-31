@@ -94,6 +94,14 @@ const COMPONENTS = {
 
 const REPO_URL = 'https://github.com/pbakaus/impeccable';
 const TWEET_LIMIT = 280;
+const HTML_ENTITIES = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&times;': '×',
+};
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
@@ -377,10 +385,7 @@ step('Checking the entry for pre-launch words (Pro, account, sign-in, subscripti
   // as "sign in". Items are numbered in the refusal.
   const entryText = entryScope
     .split(/<\/(?:li|p|h\d|figcaption|div)>/i)
-    .map((block) => block
-      .replace(/<[^>]+>/g, '')
-      .replace(/&(?:nbsp|#160|#x[aA]0);/g, ' ')
-      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .map((block) => decodeHtmlEntities(block.replace(/<[^>]+>/g, ''), { nbsp: true })
       .replace(/\s+/g, ' ')
       .trim())
     .filter(Boolean)
@@ -490,6 +495,13 @@ console.log(`\n--- Tweet (${tweet.length}/${TWEET_LIMIT} chars) for @impeccable_
 console.log(tweet);
 console.log('--- end tweet ---');
 
+function decodeHtmlEntities(text, { nbsp = false } = {}) {
+  const pattern = nbsp
+    ? /&(?:nbsp|#160|#x[aA]0|amp|lt|gt|quot|#39|times);/g
+    : /&(?:amp|lt|gt|quot|#39|times);/g;
+  return text.replace(pattern, (entity) => HTML_ENTITIES[entity] ?? ' ');
+}
+
 // Pull the bold lead text from each changelog bullet. Each <li> reads
 // "<strong>Headline.</strong> Body...", so the strong text alone is a
 // tweet-grade summary. Returns a list ordered by appearance.
@@ -500,14 +512,7 @@ function extractHighlights(entryHtml) {
   while ((match = liRe.exec(entryHtml))) {
     const strong = match[1].match(/<strong>([\s\S]*?)<\/strong>/);
     if (!strong) continue;
-    const text = strong[1]
-      .replace(/<[^>]+>/g, '')
-      .replace(/&times;/g, '×')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
+    const text = decodeHtmlEntities(strong[1].replace(/<[^>]+>/g, ''))
       .replace(/\s+/g, ' ')
       .replace(/[.!?]+\s*$/, '')
       .trim();
@@ -547,12 +552,7 @@ function htmlToMarkdown(html) {
   md = md.replace(/<code>([\s\S]*?)<\/code>/g, '`$1`');
   md = md.replace(/<a\s+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, '[$2]($1)');
   md = md.replace(/<\/?(ul|div|span)[^>]*>/g, '');
-  md = md.replace(/&times;/g, '×');
-  md = md.replace(/&amp;/g, '&');
-  md = md.replace(/&lt;/g, '<');
-  md = md.replace(/&gt;/g, '>');
-  md = md.replace(/&quot;/g, '"');
-  md = md.replace(/&#39;/g, "'");
+  md = decodeHtmlEntities(md);
   md = md.replace(/^[ \t]+/gm, '');
   md = md.replace(/[ \t]+\n/g, '\n');
   md = md.replace(/\n{3,}/g, '\n\n');

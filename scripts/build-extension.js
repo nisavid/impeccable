@@ -30,7 +30,7 @@
  * Run: node scripts/build-extension.js
  */
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -51,7 +51,7 @@ if (process.env.IMPECCABLE_EXTENSION_SKIP_BUNDLE === '1' && havePieces) {
   console.log('Skipping `cargo xtask bundle` (IMPECCABLE_EXTENSION_SKIP_BUNDLE=1, extension/detector/ is complete)');
 } else {
   console.log('Building extension/detector/ with `cargo xtask bundle` ...');
-  execSync('cargo xtask bundle', { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('cargo', ['xtask', 'bundle'], { cwd: ROOT, stdio: 'inherit' });
 }
 
 const missingPieces = DETECTOR_PIECES.filter((piece) => !fs.existsSync(path.join(DETECTOR_DIR, piece)));
@@ -144,11 +144,9 @@ fs.mkdirSync(DIST, { recursive: true });
 // `*` spanning `/`, so `*.DS_Store` strips the file at every depth, not just root.
 function packZip(zipPath, cwd, excludes = []) {
   try { fs.unlinkSync(zipPath); } catch {}
-  const exArgs = excludes.map((e) => `-x ${JSON.stringify(e)}`).join(' ');
-  execSync(
-    `zip -r ${JSON.stringify(zipPath)} .${exArgs ? ' ' + exArgs : ''}`,
-    { cwd, stdio: 'pipe' },
-  );
+  const args = ['-r', zipPath, '.'];
+  for (const pattern of excludes) args.push('-x', pattern);
+  execFileSync('zip', args, { cwd, stdio: 'pipe' });
   const size = fs.statSync(zipPath).size;
   console.log(`Packaged ${path.relative(ROOT, zipPath)} (${(size / 1024).toFixed(1)} KB)`);
 }
