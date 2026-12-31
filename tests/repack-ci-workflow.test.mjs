@@ -19,6 +19,16 @@ function block(text, key, indent = 0) {
   return rest.slice(0, end === -1 ? rest.length : end).filter(line => line.trim() && !line.trim().startsWith('#'));
 }
 
+// A step or job can be skipped, or run other than as written, and still report
+// success. The one condition allowed is the one that keeps the gate running.
+function assertRunsAsWritten(text) {
+  const keyed = names => text.split('\n').filter(line => !line.trim().startsWith('#') && new RegExp(`(^|[\\s{,])["']?(${names})["']?\\s*:`).test(line));
+  assert.deepEqual(keyed('if'), ['    if: always()']);
+  assert.ok(block(text, 'repack-gate', 2).includes('    if: always()'), 'the condition belongs to the gate job');
+  assert.deepEqual(keyed('shell|working-directory|defaults|continue-on-error'), []);
+  assert.ok(block(text, 'repack-tests', 2).includes('        run: node --test --test-timeout=180000 tests/repack*.test.mjs'), 'the suite step is missing');
+}
+
 const jobNames = text => block(text, 'jobs').filter(line => /^ {2}\S/.test(line)).map(line => line.trim().replace(/:$/, ''));
 const gate = block(workflow, 'repack-gate', 2);
 
@@ -36,17 +46,40 @@ test('holds a read-only token, no secret, and only actions pinned by commit', ()
 });
 
 test('runs the repack suites on GitHub-hosted runners', () => {
-  assert.match(workflow, /run: node --test --test-timeout=180000 tests\/repack\*\.test\.mjs\n/);
   for (const [, runner] of workflow.matchAll(/runs-on: (.+)/g)) assert.equal(runner, 'ubuntu-24.04');
 });
 
 test('ends in one gate that always runs, needs every other job, and has its own name', () => {
   const others = jobNames(workflow).filter(name => name !== 'repack-gate');
-  assert.ok(gate.includes('    if: always()'));
   assert.ok(gate.includes(`    needs: [${others.join(', ')}]`));
   assert.ok(!gate.some(line => /^ {4}(name|continue-on-error):/.test(line)), 'the check is named by the job id');
   assert.ok(!jobNames(read('ci.yml')).includes('repack-gate'));
-  assert.doesNotMatch(workflow, /continue-on-error/);
+});
+
+test('skips, redirects, or forgives no step', () => {
+  assertRunsAsWritten(workflow);
+  const suite = '      - name: Run repack tests\n';
+  const gateStep = '      - name: Require every needed job to succeed\n';
+  const mutations = {
+    'if on the suite step': [suite, `${suite}        if: false\n`],
+    'if opening a step': [suite, '      - if: false\n        name: Run repack tests\n'],
+    'if on the gate step': [gateStep, `${gateStep}        if: false\n`],
+    'if on the suite job': ['  repack-tests:\n', '  repack-tests:\n    if: false\n'],
+    'quoted if': [suite, `${suite}        "if": false\n`],
+    'if moved off the gate job': ['    needs: [repack-tests]\n    if: always()\n', '    needs: [repack-tests]\n'],
+    'shell on the suite step': [suite, `${suite}        shell: true {0}\n`],
+    'shell on the gate step': [gateStep, `${gateStep}        shell: true {0}\n`],
+    'working-directory on the suite step': [suite, `${suite}        working-directory: docs\n`],
+    'workflow defaults': ['jobs:\n', 'defaults:\n  run:\n    shell: true {0}\njobs:\n'],
+    'flow-style defaults': ['  repack-tests:\n', '  repack-tests:\n    defaults: { run: { working-directory: docs } }\n'],
+    'continue-on-error on the suite step': [suite, `${suite}        continue-on-error: true\n`],
+    'continue-on-error on the suite job': ['  repack-tests:\n', '  repack-tests:\n    continue-on-error: true\n'],
+    'suite command commented out': ['        run: node --test', '        # run: node --test'],
+  };
+  for (const [name, [from, to]] of Object.entries(mutations)) {
+    assert.ok(workflow.includes(from), `${name}: nothing to change`);
+    assert.throws(() => assertRunsAsWritten(workflow.replace(from, to)), assert.AssertionError, `${name} passed`);
+  }
 });
 
 test('the gate passes only when every needed job succeeded', { skip: process.platform === 'win32' && 'the gate step is a bash script' }, () => {
