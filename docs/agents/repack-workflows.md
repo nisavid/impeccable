@@ -80,10 +80,11 @@ request that adds or changes them is the enrollment's review:
 }
 ```
 
-`exposure` lists the versions that consumers have seen and that this fork's
-`repack-v*` tags don't show. The run adds the tags itself. The file is public,
-so keep any version that must stay private out of it and ask the owner how to
-proceed.
+`exposure` lists every version already used that this fork's `repack-v*` tags
+don't show: versions that consumers have seen, private deliveries included, and
+those of withdrawn or failed candidates. The run adds the tags itself. The file
+is public, so keep any version that must stay private out of it and ask the
+owner how to proceed.
 
 **Every new upstream release needs a new enrollment.** `acceptance.json` names one
 release, and `policy.json` pins the hash of every Claude source file, skill text
@@ -111,7 +112,7 @@ prerequisites. None is fully met as of 2026-12-31:
 
 | Prerequisite | Current state |
 | --- | --- |
-| Reviewed release procedure | The repacker ([#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is still in review under #10. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
+| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is still in review under #10. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
 | Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags. `marketplace` has no ruleset, and no reviewed command can advance it; both are part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
 | Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
 
@@ -158,7 +159,7 @@ gh api repos/nisavid/impeccable/actions/workflows/repack-refresh.yml --jq .state
 
 Leave `REPACK_REFRESH_PUBLISH` unset until all of these are true:
 
-- The three prerequisites above are met.
+- The three prerequisites above are met, or the owner has narrowed them.
 - An enrollment for the selected release is on `main`.
 - The publication commands accept a workflow's token. Today they require the
   maintainer's own `gh` login and an approved digest for each act.
@@ -211,22 +212,21 @@ release isn't on `marketplace`). Later runs hold until it is reconciled:
 2. Read the tags, the releases with their asset digests, and the `marketplace`
    commit:
 
-```sh
-gh api repos/nisavid/impeccable/git/matching-refs/tags/repack-v --jq '.[] | [.ref, .object.sha] | @tsv'
-gh api --paginate repos/nisavid/impeccable/releases --jq '.[] | [.id, .tag_name, .draft, (.assets[] | .name, .digest)] | @tsv'
-gh api repos/nisavid/impeccable/git/ref/heads/marketplace --jq .object.sha
-```
+   ```sh
+   gh api repos/nisavid/impeccable/git/matching-refs/tags/repack-v --jq '.[] | [.ref, .object.sha] | @tsv'
+   gh api --paginate repos/nisavid/impeccable/releases --jq '.[] | [.id, .tag_name, .name, .draft, (.assets[] | .name, .digest)] | @tsv'
+   gh api repos/nisavid/impeccable/git/ref/heads/marketplace --jq .object.sha
+   ```
 
-3. Read the release record at the interrupted version's tag commit, and again at
-   the `marketplace` commit:
+3. Read the release record at the interrupted version's tag commit:
 
-```sh
-gh api -H 'Accept: application/vnd.github.raw+json' \
-  'repos/nisavid/impeccable/contents/plugins/impeccable/RELEASE.json?ref=<commit>' \
-  | jq '{version: .allocation.version, reservationSha256, policySha256, procedureRevision}'
-```
+   ```sh
+   gh api -H 'Accept: application/vnd.github.raw+json' \
+     'repos/nisavid/impeccable/contents/plugins/impeccable/RELEASE.json?ref=<tag-commit>' \
+     | jq '{version: .allocation.version, reservationSha256, policySha256, procedureRevision}'
+   ```
 
-   Compare them with the evidence retained for the
+   Compare it with the evidence retained for the
    [publication commands](../repack-publication-commands.md): the request for the
    interrupted act, and the files it pins.
 
@@ -236,7 +236,13 @@ gh api -H 'Accept: application/vnd.github.raw+json' \
    | `policySha256` at the tag commit | `policySha256` in the `candidateRecord` file |
    | `procedureRevision` at the tag commit | `procedureRevision` in the `candidateRecord` file |
    | The tag commit | `commit` in the `snapshotBinding` file |
+   | The release's tag and title, if a release exists | `repack-v<version>` and `Impeccable <version>` |
    | The release asset's digest, if an asset exists | The request's `assetSha256` |
+
+   Look for the release by its title and by the asset name
+   `impeccable-<version>.zip` too. GitHub can reset a release's tag to an
+   `untagged-` placeholder, and a run doesn't recognize such a release even if it
+   is public.
 
    If `marketplace` already advanced, its commit must be this tag commit. If it
    didn't, its commit must be the tag commit of the previous published release.
@@ -247,8 +253,15 @@ gh api -H 'Accept: application/vnd.github.raw+json' \
    reservation and archive digests can differ even when nothing is wrong. A run's
    record applies only to a publication that the same run's `publish` job made,
    and no run can publish today.
-4. If anything differs, stop and ask the owner. Never move or delete a
+
+4. If a release for this version has another tag or title, don't run `draft`: it
+   could create a second release. Treat the release as possibly public, and ask
+   the owner to approve the repair that the
+   [publication commands](../repack-publication-commands.md) describe.
+
+   If anything else differs, stop and ask the owner. Never move or delete a
    `repack-v*` tag, and never replace a published asset. If everything matches:
+
    - `release-unpublished`: do what is still missing, in this order, as the
      publication commands describe. Finish the draft. Add the
      [engine statement](../repack-procedure.md#reserve-one-version) to it and
@@ -282,22 +295,29 @@ node scripts/repack-refresh.mjs <new-work-directory>
 ```
 
 **Scheduled runs stopped:** a workflow that doesn't start can't report itself,
-so check its state and its latest scheduled run:
+so check that Actions is enabled, the workflow's state, and its latest scheduled
+runs:
 
 ```sh
+gh api repos/nisavid/impeccable/actions/permissions --jq .enabled
 gh api repos/nisavid/impeccable/actions/workflows/repack-refresh.yml --jq .state
 gh run list -R nisavid/impeccable --workflow repack-refresh.yml --event schedule --limit 3
 ```
 
+- `false` from the first command: Actions is off for the whole repository. Ask the
+  owner before turning it on.
 - `disabled_inactivity`: GitHub disables schedules in a public repository after
   60 days without repository activity. Run the `gh workflow enable` command
-  above, then start one manual run to catch up.
+  above.
 - `disabled_fork`: the schedule was never enabled in this fork. Enable it.
 - `disabled_manually`: someone turned it off. Find out why first.
 - `active` with no recent run: check [GitHub's status](https://www.githubstatus.com),
   then whether the account that last changed the schedule is still active. If it
   isn't, change the minute in the `cron` line from an active account, in a
   reviewed pull request.
+
+After the fix, complete one manual run to catch up. The schedule is recovered only
+when a later run with the event `schedule` completes.
 
 ## Workflow inventory
 
