@@ -13,7 +13,7 @@ function crc32(bytes) {
 }
 
 export function safePath(name, directory = false) {
-  if (typeof name !== 'string' || !name || /[\x00-\x20\x7f\\:<>"|?*]/.test(name) || name.startsWith('/') || name.normalize('NFC') !== name) throw new Error(`Unsafe archive path: ${JSON.stringify(name)}`);
+  if (typeof name !== 'string' || !name || /[\x00-\x20\x7f\\:<>"|?*]/.test(name) || name.startsWith('/') || name.startsWith('\uFEFF') || name.normalize('NFC') !== name) throw new Error(`Unsafe archive path: ${JSON.stringify(name)}`);
   const parts = (directory && name.endsWith('/') ? name.slice(0, -1) : name).split('/');
   if (parts.some(part => !part || part === '.' || part === '..' || part.endsWith('.') || part.toLowerCase() === '.git' || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part))) throw new Error(`Unsafe archive path: ${name}`);
   return name;
@@ -21,11 +21,24 @@ export function safePath(name, directory = false) {
 
 function uniquePaths(entries) {
   const seen = new Map();
+  const spellings = new Map();
   for (const entry of entries) {
     const name = entry.name.replace(/\/$/, '');
     const key = name.toLowerCase();
     if (seen.has(key)) throw new Error(`Duplicate archive path: ${name}`);
     seen.set(key, entry.directory);
+  }
+  // Two spellings of one directory that differ only in case would merge on a
+  // case-insensitive filesystem even when no two whole paths collide.
+  for (const entry of entries) {
+    const parts = entry.name.replace(/\/$/, '').split('/');
+    if (!entry.directory) parts.pop();
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const directory = parts.slice(0, depth).join('/');
+      const spelling = spellings.get(directory.toLowerCase()) ?? directory;
+      if (spelling !== directory) throw new Error(`Conflicting archive directory spelling: ${directory}`);
+      spellings.set(directory.toLowerCase(), directory);
+    }
   }
   for (const name of seen.keys()) {
     const parts = name.split('/');
@@ -68,14 +81,18 @@ export function readZip(bytes) {
     const local = bytes.readUInt32LE(cursor + 42);
     if (flags & ~0x808 || ![0, 8].includes(method) || disk || size === 0xffffffff || compressed === 0xffffffff || local === 0xffffffff || cursor + 46 + nameLength + extraLength + commentLength > end) throw new Error('Unsupported ZIP entry encoding.');
     const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLength);
-    const name = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes);
+    const name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(nameBytes);
     const directory = name.endsWith('/');
     safePath(name, directory);
     const unix = attributes >>> 16;
+    // The default applies only without Unix metadata: no mode bits, and a
+    // creator other than Unix (3). An explicit 000 is kept, so the output-mode
+    // check rejects it like any other unsupported mode.
+    const hasUnixMode = unix !== 0 || bytes[cursor + 5] === 3;
     const kind = unix & 0o170000;
     if (kind && kind !== (directory ? 0o040000 : 0o100000)) throw new Error('ZIP links and special types are unsupported.');
     if (unix & 0o7000) throw new Error('Unsupported privileged ZIP mode.');
-    const mode = unix & 0o777 || (directory ? 0o755 : 0o644);
+    const mode = hasUnixMode ? unix & 0o777 : directory ? 0o755 : 0o644;
     if (local + 30 > centralStart || bytes.readUInt32LE(local) !== 0x04034b50 || bytes.readUInt16LE(local + 6) !== flags || bytes.readUInt16LE(local + 8) !== method) throw new Error('Corrupt ZIP local header.');
     const localNameLength = bytes.readUInt16LE(local + 26);
     const localExtraLength = bytes.readUInt16LE(local + 28);
@@ -84,9 +101,13 @@ export function readZip(bytes) {
     if (!(flags & 8) && (bytes.readUInt32LE(local + 14) !== crc || bytes.readUInt32LE(local + 18) !== compressed || bytes.readUInt32LE(local + 22) !== size)) throw new Error('Corrupt ZIP local size or CRC.');
     let rangeEnd = start + compressed;
     if (flags & 8) {
-      const descriptor = rangeEnd + (rangeEnd + 4 <= centralStart && bytes.readUInt32LE(rangeEnd) === 0x08074b50 ? 4 : 0);
-      if (descriptor + 12 > centralStart || bytes.readUInt32LE(descriptor) !== crc || bytes.readUInt32LE(descriptor + 4) !== compressed || bytes.readUInt32LE(descriptor + 8) !== size) throw new Error('Corrupt ZIP data descriptor.');
-      rangeEnd = descriptor + 12;
+      // The signature is optional, and an entry's CRC can equal it, so test
+      // both layouts against the central record.
+      const matches = offset => offset + 12 <= centralStart && bytes.readUInt32LE(offset) === crc && bytes.readUInt32LE(offset + 4) === compressed && bytes.readUInt32LE(offset + 8) === size;
+      const signed = rangeEnd + 4 <= centralStart && bytes.readUInt32LE(rangeEnd) === 0x08074b50;
+      if (matches(rangeEnd)) rangeEnd += 12;
+      else if (signed && matches(rangeEnd + 4)) rangeEnd += 16;
+      else throw new Error('Corrupt ZIP data descriptor.');
     }
     ranges.push([local, rangeEnd]);
     total += size;

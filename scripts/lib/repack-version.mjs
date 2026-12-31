@@ -19,6 +19,10 @@ function numeric(version, pattern = VERSION) {
   return parts.slice(0, 3);
 }
 
+// The [major, minor, patch] of a canonical MAJOR.MINOR.PATCH version within the
+// safe integer range. Throws for anything else.
+export const parseStableVersion = version => numeric(version);
+
 function compare(a, b) {
   for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return Math.sign(a[i] - b[i]);
   return 0;
@@ -47,7 +51,11 @@ export function allocateVersion(upstream, inventory, { advance = false } = {}) {
   const exposed = inventory.records.map(record => numeric(record.version, REPACK_VERSION));
   if (exposed.some(v => compare(v.slice(0, 2), base.slice(0, 2)) > 0)) throw new Error('Upstream is on an older release line; allocation requires a decision.');
   if (!advance && exposed.every(v => compare(base, v) > 0)) return upstream;
-  const patch = Math.max(base[2], ...exposed.filter(v => v[0] === base[0] && v[1] === base[1]).map(v => v[2])) + 1;
+  let highest = base[2];
+  for (const [major, minor, exposedPatch] of exposed) {
+    if (major === base[0] && minor === base[1] && exposedPatch > highest) highest = exposedPatch;
+  }
+  const patch = highest + 1;
   if (!Number.isSafeInteger(patch)) throw new Error('Version exceeds safe integer range.');
   return `${base[0]}.${base[1]}.${patch}+from.${upstream}`;
 }

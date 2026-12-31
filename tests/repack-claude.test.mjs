@@ -4,11 +4,10 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { readZip } from '../scripts/lib/repack-zip.mjs';
 import { buildCandidate } from '../scripts/lib/repack-package.mjs';
 import { sha256, validateCandidate, writeCandidate } from '../scripts/repack.mjs';
-import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, engineManifest, file, fixture, json, literalOrigins, rebind, repin, source, sourcePin, stagePluginFile, stageSources, unpin } from './lib/repack-fixture.mjs';
+import { claudePluginAgent, claudePluginSkill, claudeProjectSkill, engineManifest, file, fixture, json, literalOrigins, putIn, rebind, repin, runRepack, source, sourcePin, stagePluginFile, stageRequest, stageReservation, unpin } from './lib/repack-fixture.mjs';
 
 const claudeFiles = result => new Map(result.claude.files.map(entry => [entry.name, entry]));
 const plugin = 'plugins/impeccable/';
@@ -140,6 +139,58 @@ test('Claude hooks equal the enrolled policy and keep the upstream Claude event 
     entry.bytes = Buffer.from(entry.bytes.toString().replaceAll('${CLAUDE_PLUGIN_ROOT}/skills', '${CLAUDE_PROJECT_DIR}/.claude/skills'));
   } });
   assert.throws(() => buildCandidate(projectRooted), /Claude hooks must be rooted at CLAUDE_PLUGIN_ROOT/);
+});
+
+// Edit the plugin hooks source, and enroll the edited content.
+const withHooks = change => fixture(undefined, [], { changeClaude: ({ sources }) => {
+  const entry = sources.find(candidate => candidate.name === 'plugin/hooks/hooks.json');
+  const manifest = JSON.parse(entry.bytes);
+  change(manifest.hooks);
+  entry.bytes = json(manifest);
+} });
+
+test('requires each Claude hook event to be an array of groups that hold a hooks array', () => {
+  for (const [name, change] of [
+    ['event object', hooks => { hooks.Stop = hooks.Stop[0]; }],
+    ['event string', hooks => { hooks.Stop = 'impeccable'; }],
+    ['group without hooks', hooks => { hooks.Stop.push({ matcher: 'Edit' }); }],
+    ['group with a hooks object', hooks => { hooks.Stop[0].hooks = hooks.Stop[0].hooks[0]; }],
+    ['null group', hooks => { hooks.Stop.push(null); }],
+  ]) {
+    assert.throws(() => buildCandidate(withHooks(change)), { message: 'Claude hook event must be an array of groups that each hold a hooks array: Stop' }, name);
+  }
+});
+
+test('requires every launcher operand of a Claude hook command to be the plugin launcher', () => {
+  const launcher = '${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable';
+  const windows = '$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd';
+  const direct = (guard = launcher, call = launcher) => `[ ! -f "${guard}" ] || "${call}" hook`;
+  const shell = (guard = launcher, call = launcher) => `[ ! -f "${guard}" ] || sh "${call}" hook`;
+  const dual = (guard = launcher, call = launcher, windowsGuard = windows, windowsCall = windows) => `echo \\' >/dev/null; ${shell(guard, call)} # \\' | Out-Null; if (Test-Path -LiteralPath "${windowsGuard}") { & "${windowsCall}" hook }`;
+  const build = command => () => buildCandidate(withHooks(hooks => { hooks.Stop[0].hooks[0].command = command; }));
+  for (const form of [direct, shell, dual]) {
+    assert.doesNotThrow(build(form()), form.name);
+    for (const operands of [[`${launcher}.old`], [launcher, `${launcher}.old`]]) {
+      assert.throws(build(form(...operands)), { message: 'Claude hooks must be rooted at CLAUDE_PLUGIN_ROOT.' }, `${form.name}: ${operands}`);
+    }
+  }
+  for (const operands of [[launcher, launcher, `${windows}.old`], [launcher, launcher, windows, `${windows}.old`]]) {
+    assert.throws(build(dual(...operands)), { message: 'Claude hooks must be rooted at CLAUDE_PLUGIN_ROOT.' });
+  }
+  // A command of another form is refused even when it names the launcher.
+  for (const command of [`echo "${launcher}"`, `${shell()}; true`, `true; ${shell()}`]) {
+    assert.throws(build(command), { message: `Unsupported Claude hook command form: ${command}` });
+  }
+});
+
+test('binds a Claude copy of an executable outside the runtime paths to the enrolled one', () => {
+  // bin/helper has no runtime prefix or extension, so only its execute bit gates it.
+  const input = fixture(files => files.push(file('bin/helper', '#!/bin/sh\necho reviewed helper\n', 0o755)));
+  input.policy.executableFiles = [...input.policy.executableFiles, 'bin/helper'];
+  input.policy.runtimeBaseline.files.push({ path: 'bin/helper', sha256: sha256(Buffer.from('#!/bin/sh\necho reviewed helper\n')) });
+  assert.doesNotThrow(() => buildCandidate(rebind(input)));
+  repin(input, 'plugin/skills/impeccable/bin/helper', { bytes: '#!/bin/sh\necho other helper\n' });
+  assert.throws(() => buildCandidate(input), { message: 'Claude runtime differs from the enrolled Codex runtime: bin/helper' });
 });
 
 test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () => {
@@ -289,24 +340,9 @@ function cliFixture(t) {
   const input = fixture();
   const root = mkdtempSync(path.join(tmpdir(), 'impeccable-claude-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const put = (name, bytes) => {
-    const filename = path.join(root, name);
-    mkdirSync(path.dirname(filename), { recursive: true });
-    writeFileSync(filename, bytes);
-    return filename;
-  };
-  put('universal.zip', input.universal);
-  put('signature.json', input.signature);
-  put('pin.json', json(input.pin));
-  put('policy.json', json(input.policy));
-  stageSources(input, put);
-  put(`reservations/repack-v${input.version}.json`, json(input.reservation));
-  const requestFile = put('build.json', json({
-    universal: 'universal.zip', signature: 'signature.json', pin: 'pin.json', policy: 'policy.json',
-    reservation: `reservations/repack-v${input.version}.json`, sourceRoot: 'source', procedureRevision: input.procedureRevision,
-  }));
-  const command = fileURLToPath(new URL('../scripts/repack.mjs', import.meta.url));
-  const run = (...args) => spawnSync(process.execPath, [command, ...args], { encoding: 'utf8' });
+  const put = putIn(root);
+  const requestFile = put('build.json', json({ ...stageRequest(input, put), reservation: stageReservation(input, put) }));
+  const run = (...args) => runRepack(args);
   return { input, root, put, run, requestFile };
 }
 

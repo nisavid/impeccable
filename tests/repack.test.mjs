@@ -27,6 +27,11 @@ test('allocates matching upstream version, then monotonic packaging and upstream
   ] }), /conflict/i);
 });
 
+test('allocates past an exposure inventory too long to spread as arguments', () => {
+  const records = Array.from({ length: 200_000 }, (_, index) => ({ version: `4.8.${index + 1}+from.4.8.0` }));
+  assert.equal(allocateVersion('4.8.0', { complete: true, records }), '4.8.200001+from.4.8.0');
+});
+
 test('allocation checks that a digest is a string and shows an unparsed version only in part', () => {
   assert.throws(() => allocateVersion('4.8.0', { complete: true, records: [{ version: '4.8.0', archiveSha256: ['a'.repeat(64)] }] }), /Invalid exposed identity digest/);
   const version = `private-${'9'.repeat(40)}`;

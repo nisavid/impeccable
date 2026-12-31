@@ -4,11 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { expectedSnapshot, fencedEnvironment, commitSnapshot, gitArguments } from '../scripts/lib/repack-git-commit.mjs';
 import { buildCandidate } from '../scripts/lib/repack-package.mjs';
 import { writeCandidate } from '../scripts/repack.mjs';
-import { fixture, json, stageSources } from './lib/repack-fixture.mjs';
+import { fixture, json, putIn, runRepack, stageRequest, stageReservation } from './lib/repack-fixture.mjs';
 
 const GIT = '/usr/bin/git';
 const skip = process.platform === 'win32' || !existsSync(GIT) ? `the local-commit step needs ${GIT}` : false;
@@ -74,19 +73,13 @@ function commitRequest(root, hooks, overrides = {}) {
   const input = fixture();
   const output = path.join(root, 'candidate');
   writeCandidate(input, output);
-  const put = (name, bytes) => { const filename = path.join(root, name); mkdirSync(path.dirname(filename), { recursive: true }); writeFileSync(filename, bytes); return filename; };
-  put('inputs/universal.zip', input.universal);
-  put('inputs/signature.json', input.signature);
-  put('inputs/pin.json', json(input.pin));
-  put('inputs/policy.json', json(input.policy));
-  put(`inputs/repack-v${input.version}.json`, json(input.reservation));
-  stageSources(input, put, 'inputs/source');
-  put('inputs/build.json', json({ universal: 'universal.zip', signature: 'signature.json', pin: 'pin.json', policy: 'policy.json', reservation: `repack-v${input.version}.json`, sourceRoot: 'source', procedureRevision: input.procedureRevision }));
+  const putInput = putIn(path.join(root, 'inputs'));
+  putInput('build.json', json({ ...stageRequest(input, putInput), reservation: stageReservation(input, putInput) }));
   const request = { buildRequest: 'inputs/build.json', output: 'candidate', git: GIT, repository: path.join(root, 'store.git'), createRepository: true, objectFormat: 'sha1', branch: 'refs/heads/claude-marketplace/v4.8.1', hooksDirectory: hooks, author, committer, message, ...overrides };
-  return { input, output, requestFile: put('commit.json', json(request)), request };
+  return { input, output, requestFile: putIn(root)('commit.json', json(request)), request };
 }
 
-const runCli = (requestFile, env) => spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/repack.mjs', import.meta.url)), 'commit', requestFile], { encoding: 'utf8', env });
+const runCli = (requestFile, env) => runRepack(['commit', requestFile], { env });
 
 test('commits the validated Claude tree in a fresh store with no planted hook, filter, or signer active', { skip }, t => {
   const { root, hooks } = scratch(t);
@@ -190,6 +183,11 @@ test('refuses repositories and requests outside the controlled conditions', { sk
   const encoded = store(config('i18n.commitEncoding', 'ISO-8859-1'));
   refuses({ repository: encoded }, /must not define hooks, filters, signing, or a commit encoding: i18n\.commitencoding/);
   assert.equal(fenced([`--git-dir=${encoded}`, 'count-objects']).stdout, '0 objects, 0 kilobytes\n', 'no object is written');
+  const include = path.join(root, 'encoding.cfg');
+  writeFileSync(include, '[i18n]\n\tcommitEncoding = ISO-8859-1\n');
+  const includedEncoding = store(config('include.path', include));
+  refuses({ repository: includedEncoding }, /must not define hooks, filters, signing, or a commit encoding: i18n\.commitencoding/);
+  assert.equal(fenced([`--git-dir=${includedEncoding}`, 'count-objects']).stdout, '0 objects, 0 kilobytes\n', 'no object is written');
   // Control: the key is live and adds an `encoding` header the expected commit does not carry.
   const emptyTree = fenced([`--git-dir=${encoded}`, 'mktree'], { input: '' }).stdout.trim();
   const encodedCommit = fenced([`--git-dir=${encoded}`, 'commit-tree', '--no-gpg-sign', emptyTree], { input: message, env: {
@@ -218,6 +216,41 @@ test('refuses repositories and requests outside the controlled conditions', { sk
   refuses({ repository: store(), message: '' }, /explicit commit message/);
   refuses({ repository: store(), ref: 'snapshot' }, /full refs\/heads\/ name/);
   refuses({ repository: existing, createRepository: true, ref: 'refs/heads/other' }, /absent repository path/);
+});
+
+test('refuses a store with replacement refs or grafts before writing any object', { skip }, t => {
+  const { root, hooks } = scratch(t);
+  assert.equal(fencedEnvironment().GIT_NO_REPLACE_OBJECTS, '1');
+  const files = candidateTree();
+  const store = name => {
+    const repository = path.join(root, name);
+    assert.equal(fenced(['init', '-q', '--bare', '--template=', '--object-format=sha1', repository]).status, 0);
+    return repository;
+  };
+  const refuses = repository => {
+    const count = () => fenced([`--git-dir=${repository}`, 'count-objects']).stdout;
+    const before = count();
+    assert.throws(
+      () => commitSnapshot({ git: GIT, repository, hooksDirectory: hooks, objectFormat: 'sha1', ref: 'refs/heads/snapshot', files, author, committer, message }),
+      { message: 'Repository must not have replacement refs or a grafts file.' },
+    );
+    assert.equal(count(), before, 'no object is written');
+  };
+
+  const replaced = store('replaced.git');
+  const [original, replacement] = ['original\n', 'replacement\n'].map(input => fenced([`--git-dir=${replaced}`, 'hash-object', '-w', '--stdin'], { input }).stdout.trim());
+  assert.equal(fenced([`--git-dir=${replaced}`, 'update-ref', `refs/replace/${original}`, replacement]).status, 0);
+  refuses(replaced);
+  // Control: the replacement is live without the step's environment and off within it.
+  const read = env => spawnSync(GIT, [`--git-dir=${replaced}`, 'cat-file', 'blob', original], { cwd: '/', encoding: 'utf8', env }).stdout;
+  const { GIT_NO_REPLACE_OBJECTS, ...unfenced } = fencedEnvironment();
+  assert.equal(read(unfenced), 'replacement\n');
+  assert.equal(read(fencedEnvironment()), 'original\n');
+
+  const grafted = store('grafted.git');
+  mkdirSync(path.join(grafted, 'info'));
+  writeFileSync(path.join(grafted, 'info/grafts'), '');
+  refuses(grafted);
 });
 
 test('settles whether plumbing commit creation honors signing configuration', { skip }, t => {
@@ -267,8 +300,24 @@ test('validates the retained candidate before writing any object', { skip }, t =
   assert.equal(existsSync(request.repository), false);
 });
 
-test('refuses configuration-defined hooks before writing any object', { skip }, t => {
+test('refuses a createRepository value that is not a boolean', { skip }, t => {
   const { root, hooks } = scratch(t);
+  for (const createRepository of ['true', 'false', 1, 0, null]) {
+    // An existing store, so only the type check can stop the request.
+    const repository = path.join(root, `store-${JSON.stringify(createRepository)}.git`);
+    assert.equal(fenced(['init', '-q', '--bare', '--template=', '--object-format=sha1', repository]).status, 0);
+    const directory = path.join(root, `request-${JSON.stringify(createRepository)}`);
+    mkdirSync(directory);
+    const { requestFile } = commitRequest(directory, hooks, { repository, createRepository });
+    const result = runCli(requestFile, { PATH: process.env.PATH });
+    assert.equal(result.status, 1, JSON.stringify(createRepository));
+    assert.equal(JSON.parse(result.stderr).error, 'createRepository must be true, false, or absent.');
+    assert.equal(fenced([`--git-dir=${repository}`, 'count-objects']).stdout, '0 objects, 0 kilobytes\n', 'no object is written');
+  }
+});
+
+// A store whose own configuration defines a hook that logs each ref transaction.
+function configuredHook(root) {
   const log = path.join(root, 'hook.log');
   const script = path.join(root, 'config-hook');
   writeFileSync(script, `#!/bin/sh\necho "$*" >> "${log}"\n`, { mode: 0o755 });
@@ -281,6 +330,12 @@ test('refuses configuration-defined hooks before writing any object', { skip }, 
   const direct = init('direct.git');
   config(direct, 'hook.evil.command', script);
   config(direct, 'hook.evil.event', 'reference-transaction');
+  return { log, script, init, config, direct };
+}
+
+test('refuses configuration-defined hooks before writing any object', { skip }, t => {
+  const { root, hooks } = scratch(t);
+  const { log, script, init, config, direct } = configuredHook(root);
   const included = init('included.git');
   const include = path.join(root, 'hooks.cfg');
   writeFileSync(include, `[hook "inc"]\n\tcommand = ${script}\n\tevent = reference-transaction\n`);
@@ -294,18 +349,27 @@ test('refuses configuration-defined hooks before writing any object', { skip }, 
     assert.equal(fenced([`--git-dir=${repository}`, 'count-objects']).stdout, '0 objects, 0 kilobytes\n', 'no object is written');
   }
   assert.equal(existsSync(log), false);
+});
 
-  // Control: the planted hook is live. An empty hooks path alone does not stop it.
+// Older Git ignores `hook.*` keys, so there the control below has nothing to show.
+test('an empty hooks path does not stop a configuration-defined hook, and the step\'s own arguments do', { skip }, t => {
+  const { root, hooks } = scratch(t);
+  const { log, direct } = configuredHook(root);
   const tree = fenced([`--git-dir=${direct}`, 'mktree'], { input: '' }).stdout.trim();
   const identity = { GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@example.invalid', GIT_AUTHOR_DATE: '@1700000000 +0000', GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@example.invalid', GIT_COMMITTER_DATE: '@1700000000 +0000' };
   const commit = fenced([`--git-dir=${direct}`, 'commit-tree', '--no-gpg-sign', tree], { input: 'msg\n', env: identity }).stdout.trim();
-  assert.equal(existsSync(log), false, 'object writes run no hook');
-  const live = fenced(['-c', `core.hooksPath=${hooks}`, `--git-dir=${direct}`, 'update-ref', 'refs/heads/control', commit, '0'.repeat(40)]);
+  const updateRef = name => [`--git-dir=${direct}`, 'update-ref', `refs/heads/${name}`, commit, '0'.repeat(40)];
+  const probe = fenced(updateRef('probe'));
+  assert.equal(probe.status, 0, probe.stderr);
+  if (!existsSync(log)) return t.skip(`${fenced(['--version']).stdout.trim()} does not run configuration-defined hooks`);
+
+  rmSync(log);
+  const live = fenced(['-c', `core.hooksPath=${hooks}`, ...updateRef('control')]);
   assert.equal(live.status, 0, live.stderr);
   const fired = readFileSync(log, 'utf8');
   assert.match(fired, /committed/);
   // Defense in depth: the step's own arguments also disable the event.
-  const defended = spawnSync(GIT, gitArguments({ hooksDirectory: hooks }, [`--git-dir=${direct}`, 'update-ref', 'refs/heads/defended', commit, '0'.repeat(40)]), { cwd: '/', encoding: 'utf8', env: fencedEnvironment() });
+  const defended = fenced(gitArguments({ hooksDirectory: hooks }, updateRef('defended')));
   assert.equal(defended.status, 0, defended.stderr);
   assert.equal(readFileSync(log, 'utf8'), fired);
 });

@@ -1,5 +1,5 @@
 import { safePath } from './repack-zip.mjs';
-import { checkedFile, fail, hash, inventory, isRuntimeFile, jsonBytes, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
+import { checkedFile, fail, FORK_REPOSITORY_URL, hash, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 
 // Catalog identity for the Claude marketplace snapshot. A distinct name keeps
 // the fork's catalog beside upstream's `impeccable` marketplace in one client
@@ -11,6 +11,8 @@ export const CLAUDE_MARKETPLACE_DIRECTORY = 'claude-marketplace';
 const PLUGIN_PREFIX = 'plugins/impeccable/';
 const PROJECT_SCRIPTS = '.claude/skills/impeccable/scripts';
 const PLUGIN_LAUNCHER = '${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable';
+// The PowerShell half of the dual-shell hook form names the Windows launcher.
+const PLUGIN_WINDOWS_LAUNCHER = '$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd';
 const HOOKS_SOURCE = 'plugin/hooks/hooks.json';
 const HOOKS_SOURCE_PREFIX = 'plugin/hooks/';
 const SKILL_SOURCE_PREFIX = 'plugin/skills/impeccable/';
@@ -74,14 +76,35 @@ function pinned(pin, archiveFile, archivePath) {
     : { mode: pin.mode, bytes: pin.bytes, origin: 'source-commit', source: pin.path };
 }
 
+// The guarded launcher call, run directly or through `sh`.
+const GUARDED_COMMAND = /^\[ ! -f "([^"]*)" \] \|\| (?:sh )?"([^"]*)" hook$/;
+// Upstream's wrapper that lets one string run in both a POSIX shell and
+// PowerShell: the guarded call, then the same guard and call for PowerShell.
+const DUAL_SHELL_COMMAND = /^echo \\' >\/dev\/null; (.*) # \\' \| Out-Null; if \(Test-Path -LiteralPath "([^"]*)"\) \{ & "([^"]*)" hook \}$/;
+
+// Every launcher operand must be the whole launcher path, so a command that
+// names another file beginning with that path is not rooted.
+function runsPluginLauncher(command) {
+  const [, wrapped, ...windows] = DUAL_SHELL_COMMAND.exec(command) ?? [];
+  const guarded = GUARDED_COMMAND.exec(wrapped ?? command);
+  if (!guarded) fail(`Unsupported Claude hook command form: ${command}`);
+  return guarded.slice(1).every(operand => operand === PLUGIN_LAUNCHER) && windows.every(operand => operand === PLUGIN_WINDOWS_LAUNCHER);
+}
+
+function requireHookGroups(hooks) {
+  for (const [event, groups] of Object.entries(hooks.hooks)) {
+    if (!Array.isArray(groups) || groups.some(group => !Array.isArray(group?.hooks))) fail(`Claude hook event must be an array of groups that each hold a hooks array: ${event}`);
+  }
+}
+
 function requirePluginRootedHooks(hooks) {
-  const handlers = Object.values(hooks.hooks ?? {}).flatMap(groups => Array.isArray(groups) ? groups.flatMap(group => group?.hooks ?? []) : []);
+  const handlers = Object.values(hooks.hooks).flatMap(groups => groups.flatMap(group => group.hooks));
   const strings = [];
   (function collect(value) {
     if (typeof value === 'string') strings.push(value);
     else if (value && typeof value === 'object') Object.values(value).forEach(collect);
   })(hooks);
-  if (!handlers.length || handlers.some(handler => handler?.type !== 'command' || typeof handler.command !== 'string' || !handler.command.includes(PLUGIN_LAUNCHER)) ||
+  if (!handlers.length || handlers.some(handler => handler?.type !== 'command' || typeof handler.command !== 'string' || !runsPluginLauncher(handler.command)) ||
       strings.some(value => value.includes('CLAUDE_PROJECT_DIR') || value.includes('.claude/skills') || value.includes('.claude\\skills'))) {
     fail('Claude hooks must be rooted at CLAUDE_PLUGIN_ROOT.');
   }
@@ -104,6 +127,7 @@ function claudeHooks(archiveFiles, claude, pin) {
   }
   if (!hooks?.hooks || typeof hooks.hooks !== 'object' || !project?.hooks || typeof project.hooks !== 'object') fail('Malformed Claude hooks manifest.');
   same(Object.keys(hooks.hooks).sort(), Object.keys(project.hooks).sort(), 'Claude plugin hook events differ from upstream Claude events.');
+  requireHookGroups(hooks);
   requirePluginRootedHooks(hooks);
   return { name: 'hooks/hooks.json', ...pinned(pin) };
 }
@@ -126,11 +150,11 @@ function claudeSkill(archive, claude, pins) {
 function requireEnrolledRuntime(skill, codexSkill, policy) {
   const shared = names => names.filter(name => !name.startsWith('agents/')).sort();
   const files = new Map(skill.map(file => [file.name, file]));
-  for (const name of new Set(['SKILL.md', 'scripts/impeccable', 'scripts/impeccable.cmd', 'scripts/VERSION', ...shared(policy.requiredSkillFiles)])) checkedFile(files, name);
+  for (const name of new Set([...REQUIRED_SKILL_FILES, ...shared(policy.requiredSkillFiles)])) checkedFile(files, name);
   same(sortedNames(skill.filter(file => isRuntimeFile(file.name))), shared(policy.runtimeFiles), 'Claude runtime-file inventory differs from the enrolled runtime.');
   same(sortedNames(skill.filter(file => file.mode & 0o111)), shared(policy.executableFiles), 'Claude executable inventory differs from the enrolled executables.');
   const codex = new Map(codexSkill.map(file => [file.name, file]));
-  for (const file of skill.filter(file => isRuntimeFile(file.name) || file.mode & 0o111)) {
+  for (const file of skill.filter(isGatedFile)) {
     const expected = codex.get(file.name);
     if (!expected || expected.mode !== file.mode || !expected.bytes.equals(file.bytes)) fail(`Claude runtime differs from the enrolled Codex runtime: ${file.name}`);
   }
@@ -165,7 +189,7 @@ export function buildClaudePackage({ archive, codexSkill, policy, pins: pinList,
     description: manifest.description,
     author: manifest.author,
     homepage: manifest.homepage,
-    repository: 'https://github.com/nisavid/impeccable',
+    repository: FORK_REPOSITORY_URL,
     ...(Object.hasOwn(manifest, 'license') && { license: policy.license }),
     ...(Object.hasOwn(manifest, 'keywords') && { keywords: manifest.keywords }),
     skills: './skills/',

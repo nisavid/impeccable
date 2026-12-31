@@ -1,6 +1,6 @@
 # Impeccable repack
 
-This fork distributes upstream Impeccable skill releases through portable plugin archives and a remote marketplace.
+This fork distributes upstream Impeccable skill releases through portable plugin archives, a remote marketplace, and a local Claude Desktop delivery.
 
 ## Language
 
