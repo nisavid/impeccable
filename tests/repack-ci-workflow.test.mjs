@@ -16,7 +16,7 @@ const workflow = read('fork-repack-tests.yml').replace(/\r\n/g, '\n');
 const live = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim() && (!line.trim().startsWith('#') || line.includes('${{')));
 
 // A pattern stands for a pinned action, which Dependabot moves.
-const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40} # v\\d+\\.\\d+\\.\\d+$`);
+const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40}(?: #.*)?$`);
 
 // The whole workflow. Its triggers, token, runners, environment, conditions,
 // and commands all decide whether the gate means anything, so a change to any
@@ -79,9 +79,11 @@ function assertAsExpected(text) {
 test('is the expected workflow, with LF or CRLF endings, script comments, or any action pin', () => {
   assertAsExpected(workflow);
   assertAsExpected(workflow.replaceAll('\n', '\r\n'));
-  const bumped = workflow.replace(/(actions\/[a-z-]+)@[a-f0-9]{40} # v[\d.]+/g, `$1@${'0'.repeat(40)} # v99.0.0`);
-  assert.notEqual(bumped, workflow);
-  assertAsExpected(bumped);
+  for (const tail of [' # v99.0.0', ' # v8', '']) {
+    const bumped = workflow.replace(/(actions\/[a-z-]+)@[a-f0-9]{40}.*/g, `$1@${'0'.repeat(40)}${tail}`);
+    assert.notEqual(bumped, workflow);
+    assertAsExpected(bumped);
+  }
   for (const comment of ['Every needed job, by result.', 'Each job’s résultat — no exceptions ✓']) {
     const commented = workflow.replace('        run: |\n', `        run: |\n          # ${comment}\n`);
     assert.notEqual(commented, workflow);
@@ -89,17 +91,22 @@ test('is the expected workflow, with LF or CRLF endings, script comments, or any
   }
 });
 
-test('refuses a change that could skip, redirect, or forgive a step', () => {
+// Each mutation edits the live lines of an accepted file, so a comment or blank
+// line in that file cannot come between the two lines an edit looks for.
+function assertRefusesMutations(accepted) {
+  assertAsExpected(accepted);
+  const base = `${live(accepted).join('\n')}\n`;
   const suite = '      - name: Run repack tests\n';
   const gateStep = '      - name: Require every needed job to succeed\n';
   const run = '        run: node --test --test-timeout=180000 tests/repack*.test.mjs\n';
-  const checkout = `${workflow.match(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
+  const checkout = `${base.match(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
   const option = '          persist-credentials: false\n';
-  const commit = workflow.match(/actions\/checkout@[a-f0-9]{40}/)[0];
+  const [action, commit] = base.match(/(actions\/checkout@[a-f0-9]{40}).*/);
   const mutations = {
     'if on the suite step': [[suite, `${suite}        if: false\n`]],
     'if opening a step': [[suite, '      - if: false\n        name: Run repack tests\n']],
     'if on the gate step': [[gateStep, `${gateStep}        if: false\n`]],
+    'gate condition changed in place': [['    if: always()\n', '    if: success()\n']],
     'if on the suite job': [['  repack-tests:\n', '  repack-tests:\n    if: false\n']],
     'quoted if': [[suite, `${suite}        "if": false\n`]],
     'if moved off the gate job': [['    needs: [repack-tests]\n    if: always()\n', '    needs: [repack-tests]\n'], ['  repack-tests:\n', '  repack-tests:\n    if: always()\n']],
@@ -116,6 +123,8 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'if hidden behind a bare CR': [[gateStep, `${gateStep}        # x\r        if: false\n`]],
     'exit hidden behind a no-break space': [['        run: |\n', '        run: |\n          \u00a0# x || exit 0\n']],
     'if hidden behind a NEL': [[gateStep, `${gateStep}        # x\u0085        if: false\n`]],
+    'if hidden behind a line separator': [[gateStep, `${gateStep}        # x\u2028        if: false\n`]],
+    'NUL in a comment': [[gateStep, `${gateStep}        # x\u0000\n`]],
     'expression in a script comment': [['        run: |\n', '        run: |\n          # ${{ github.head_ref }}\n']],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
@@ -124,21 +133,37 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'sparse checkout': [[option, `${option}          sparse-checkout: docs\n`]],
     'suite command continued with || true': [[run, `${run}          || true\n`]],
     'action moved from its commit to a tag': [[commit, 'actions/checkout@v7']],
+    'action from another owner': [[commit, commit.replace('actions/', 'evil/')]],
+    'another action from the same owner': [[commit, commit.replace('/checkout@', '/cache@')]],
+    'commit cut to 39 digits': [[commit, commit.slice(0, -1)]],
+    'forty characters that are not a commit': [[commit, `actions/checkout@${'v'.repeat(40)}`]],
+    'text after the commit that is not a comment': [[action, `${commit} v7`]],
+    'action line indented further': [[`        uses: ${action}`, `          uses: ${action}`]],
     'continue-on-error after the gate script': [['          done\n', '          done\n        continue-on-error: true\n']],
   };
   for (const [name, edits] of Object.entries(mutations)) {
     const mutated = edits.reduce((text, [from, to]) => {
       assert.ok(text.includes(from), `${name}: nothing to change`);
       return text.replace(from, () => to);
-    }, workflow);
+    }, base);
     assert.throws(() => assertAsExpected(mutated), assert.AssertionError, `${name} passed`);
   }
+}
+
+test('refuses a change that could skip, redirect, or forgive a step', () => {
+  const spaced = workflow.replace('    needs: [repack-tests]\n', '    needs: [repack-tests]\n\n    # Report even when a needed job fails.\n');
+  assert.notEqual(spaced, workflow);
+  assertRefusesMutations(workflow);
+  assertRefusesMutations(spaced);
 });
+
+const assertLeavesGateName = (name, text) => assert.doesNotMatch(text, /repack-gate/, `${name} uses the gate name`);
 
 test('leaves the gate name to this workflow', () => {
   for (const name of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
-    if (name !== 'fork-repack-tests.yml') assert.doesNotMatch(read(name), /repack-gate/, `${name} uses the gate name`);
+    if (name !== 'fork-repack-tests.yml') assertLeavesGateName(name, read(name));
   }
+  assert.throws(() => assertLeavesGateName('another.yml', 'jobs:\n  repack-gate:\n'), assert.AssertionError);
 });
 
 test('the gate passes only when every needed job succeeded', { skip: process.platform === 'win32' && 'the gate step is a bash script' }, () => {
