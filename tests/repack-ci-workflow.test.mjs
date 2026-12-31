@@ -89,16 +89,19 @@ test('is the expected workflow, with LF or CRLF endings, script comments, or any
     assert.notEqual(commented, workflow);
     assertAsExpected(commented);
   }
+  const spaced = workflow.replace('    if: always()\n', '\n    # Report even when a needed job fails.\n    if: always()\n');
+  assert.notEqual(spaced, workflow);
+  assertAsExpected(spaced);
 });
 
-// Each mutation edits the live lines of an accepted file, so a comment or blank
-// line in that file cannot come between the two lines an edit looks for.
-function assertRefusesMutations(accepted) {
-  assertAsExpected(accepted);
-  const base = `${live(accepted).join('\n')}\n`;
+test('refuses a change that could skip, redirect, or forgive a step', () => {
+  // Each mutation edits the live lines, so a comment or blank line in the
+  // workflow cannot come between the two lines an edit looks for.
+  const base = `${live(workflow).join('\n')}\n`;
   const suite = '      - name: Run repack tests\n';
   const gateStep = '      - name: Require every needed job to succeed\n';
-  const run = '        run: node --test --test-timeout=180000 tests/repack*.test.mjs\n';
+  const run = base.match(/^        run: node --test .*\n/m)[0];
+  const gateScript = base.match(/^          RESULTS: .*\n        run: \|\n/m)[0];
   const checkout = `${base.match(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
   const option = '          persist-credentials: false\n';
   const [action, commit] = base.match(/(actions\/checkout@[a-f0-9]{40}).*/);
@@ -109,7 +112,7 @@ function assertRefusesMutations(accepted) {
     'gate condition changed in place': [['    if: always()\n', '    if: success()\n']],
     'if on the suite job': [['  repack-tests:\n', '  repack-tests:\n    if: false\n']],
     'quoted if': [[suite, `${suite}        "if": false\n`]],
-    'if moved off the gate job': [['    needs: [repack-tests]\n    if: always()\n', '    needs: [repack-tests]\n'], ['  repack-tests:\n', '  repack-tests:\n    if: always()\n']],
+    'if moved off the gate job': [['    if: always()\n', ''], ['  repack-tests:\n', '  repack-tests:\n    if: always()\n']],
     'shell on the suite step': [[suite, `${suite}        shell: true {0}\n`]],
     'shell on the gate step': [[gateStep, `${gateStep}        shell: true {0}\n`]],
     'working-directory on the suite step': [[suite, `${suite}        working-directory: docs\n`]],
@@ -119,14 +122,14 @@ function assertRefusesMutations(accepted) {
     'continue-on-error on the suite job': [['  repack-tests:\n', '  repack-tests:\n    continue-on-error: true\n']],
     'env on the suite job': [['  repack-tests:\n', '  repack-tests:\n    env:\n      NODE_OPTIONS: --test-only\n']],
     'env on the workflow': [['jobs:\n', 'env:\n  NODE_OPTIONS: --test-only\njobs:\n']],
-    'early exit in the gate': [['        run: |\n', '        run: |\n          [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0\n']],
+    'early exit in the gate': [[gateScript, `${gateScript}          [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0\n`]],
     'if hidden behind a bare CR': [[gateStep, `${gateStep}        # x\r        if: false\n`]],
-    'exit hidden behind a no-break space': [['        run: |\n', '        run: |\n          \u00a0# x || exit 0\n']],
+    'exit hidden behind a no-break space': [[gateScript, `${gateScript}          \u00a0# x || exit 0\n`]],
     'if hidden behind a NEL': [[gateStep, `${gateStep}        # x\u0085        if: false\n`]],
     'if hidden behind a line separator': [[gateStep, `${gateStep}        # x\u2028        if: false\n`]],
     'NUL in a comment': [[gateStep, `${gateStep}        # x\u0000\n`]],
     'ESC in a comment': [[gateStep, `${gateStep}        # x\u001b\n`]],
-    'expression in a script comment': [['        run: |\n', '        run: |\n          # ${{ github.head_ref }}\n']],
+    'expression in a script comment': [[gateScript, `${gateScript}          # \${{ github.head_ref }}\n`]],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
     'checkout after the suite step': [[checkout, ''], [run, `${run}\n${checkout}`]],
@@ -151,29 +154,33 @@ function assertRefusesMutations(accepted) {
     }, base);
     assert.throws(() => assertAsExpected(mutated), assert.AssertionError, `${name} passed`);
   }
-}
-
-test('refuses a change that could skip, redirect, or forgive a step', () => {
-  const spaced = workflow.replace('    needs: [repack-tests]\n', '    needs: [repack-tests]\n\n    # Report even when a needed job fails.\n');
-  assert.notEqual(spaced, workflow);
-  assertRefusesMutations(workflow);
-  assertRefusesMutations(spaced);
 });
 
-const assertLeavesGateName = (name, text) => assert.doesNotMatch(text, /repack-gate/, `${name} uses the gate name`);
+const assertLeavesGateName = (name, text) => assert.doesNotMatch(live(text).join('\n'), /repack-gate/, `${name} uses the gate name`);
 
 test('leaves the gate name to this workflow', () => {
   for (const name of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
     if (name !== 'fork-repack-tests.yml') assertLeavesGateName(name, read(name));
   }
   assert.throws(() => assertLeavesGateName('another.yml', 'jobs:\n  repack-gate:\n'), assert.AssertionError);
+  assertLeavesGateName('another.yml', '# Unlike repack-gate, this reports nothing.\njobs:\n');
 });
 
+// The lines from `from` on, up to the first one indented less than `indent`.
+const block = (lines, from, indent) => {
+  const rest = lines.slice(from);
+  const end = rest.findIndex(line => !line.startsWith(indent));
+  return end < 0 ? rest : rest.slice(0, end);
+};
+
 test('the gate passes only when every needed job succeeded', { skip: process.platform === 'win32' && 'the gate step is a bash script' }, () => {
+  // Only the gate job's own lines, so that no other job's script runs here.
   const lines = live(workflow);
-  const start = lines.indexOf('        run: |') + 1;
-  assert.ok(start > 0 && start < lines.length, 'the gate has no script');
-  const script = lines.slice(start).join('\n');
+  const gate = lines.indexOf('  repack-gate:');
+  const job = gate < 0 ? [] : block(lines, gate + 1, '    ');
+  const run = job.indexOf('        run: |');
+  const script = run < 0 ? '' : block(job, run + 1, '          ').join('\n');
+  assert.ok(script, 'the gate has no script');
   const status = results => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { env: { PATH: process.env.PATH, RESULTS: results } }).status;
   assert.equal(status('success'), 0);
   assert.equal(status('success success'), 0);
