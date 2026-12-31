@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use impeccable_browser::BrowserEngine;
 use impeccable_detect::engines::{ScanOptions, UrlEngine};
@@ -43,6 +43,27 @@ fn serve() -> u16 {
     port
 }
 
+fn resolve_fixture(root: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains('\\') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for segment in rel.split('/') {
+        let mut components = Path::new(segment).components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(part)), None) => parts.push(part),
+            _ => return None,
+        }
+    }
+    let root = root.canonicalize().ok()?;
+    let mut candidate = root.clone();
+    for part in parts {
+        candidate.push(part);
+    }
+    let file = candidate.canonicalize().ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
 fn handle(mut stream: TcpStream) {
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).unwrap_or(0);
@@ -58,11 +79,19 @@ fn handle(mut stream: TcpStream) {
     // 127.0.0.1, so the script is from another origin and the browser hands
     // over only the text of what it throws. No CORS header, no fixture file.
     let (status, content_type, body) = if rel == "vendor/redefine-src.js" {
-        ("200 OK", "text/javascript", VENDOR_TWIN_SCRIPT.as_bytes().to_vec())
+        (
+            "200 OK",
+            "text/javascript",
+            VENDOR_TWIN_SCRIPT.as_bytes().to_vec(),
+        )
     } else {
-        match std::fs::read(fixtures_dir().join(&rel)) {
-            Ok(body) if !rel.contains("..") => ("200 OK", "text/html; charset=utf-8", body),
-            _ => ("404 Not Found", "text/html; charset=utf-8", b"missing".to_vec()),
+        match resolve_fixture(&fixtures_dir(), &rel).and_then(|file| std::fs::read(file).ok()) {
+            Some(body) => ("200 OK", "text/html; charset=utf-8", body),
+            None => (
+                "404 Not Found",
+                "text/html; charset=utf-8",
+                b"missing".to_vec(),
+            ),
         }
     };
     let head = format!(

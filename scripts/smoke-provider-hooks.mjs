@@ -782,24 +782,31 @@ function runCursorProviderSmoke() {
 }
 
 function ensureCursorAgent() {
+  const logName = 'cursor-agent-version.log';
   const version = run('agent', ['--version'], {
     cwd: targetRepo,
-    logName: 'cursor-agent-version-before.log',
+    logName,
     allowFailure: true,
     timeoutMs: 60 * 1000,
   });
-  if (version.status === 0) return;
+  if (!version.error && version.status === 0) return;
 
-  run('/bin/bash', ['-c', '/usr/bin/curl https://cursor.com/install -fsS | /bin/bash'], {
-    cwd: targetRepo,
-    logName: 'cursor-agent-install.log',
-    timeoutMs: 5 * 60 * 1000,
-  });
-  run('agent', ['--version'], {
-    cwd: targetRepo,
-    logName: 'cursor-agent-version-after.log',
-    timeoutMs: 60 * 1000,
-  });
+  const installHelp = 'Install the Cursor `agent` CLI per the "Install cursor-agent" section of https://cursor.com/docs/cli/reference/parameters (which installs `agent` in ~/.local/bin, searched first on PATH), or omit Cursor with `--providers=direct,claude,codex`.';
+
+  if (version.error?.code === 'ENOENT') {
+    const err = new Error(`Cursor CLI (\`agent\`) not found on PATH. ${installHelp}`);
+    err.classification = 'cursor cli missing';
+    throw err;
+  }
+
+  const detail = version.error
+    ? `\`agent --version\` failed: ${version.error.message}`
+    : version.signal
+      ? `\`agent --version\` terminated by signal ${version.signal}`
+      : `\`agent --version\` exited ${version.status ?? 'unknown'}`;
+  const err = new Error(`Cursor CLI check failed (${detail}; see ${join(smokeDir, logName)}). ${installHelp}`);
+  err.classification = 'cursor cli unavailable';
+  throw err;
 }
 
 function writeBadFixture(rel) {
