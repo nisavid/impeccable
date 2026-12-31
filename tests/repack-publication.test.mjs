@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as fs from 'node:fs';
 import * as crypto from 'node:crypto';
+import { MAX_OBSERVATION_AGE_MS } from '../scripts/lib/repack-exposure-packet.mjs';
 
 const program = resolve('scripts/repack-publication.mjs');
 
@@ -13,7 +14,7 @@ const program = resolve('scripts/repack-publication.mjs');
 // than the maximum age, so the fixtures observe an hour before the run.
 const utcSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
 const observedAt = utcSeconds(Date.now() - 60 * 60 * 1000);
-const expiresAt = at => utcSeconds(Date.parse(at) + 24 * 60 * 60 * 1000);
+const expiresAt = at => utcSeconds(Date.parse(at) + MAX_OBSERVATION_AGE_MS);
 
 function exposure(dir, candidate, rows = [], cutoff = observedAt) {
   const digest = b => crypto.createHash('sha256').update(b).digest('hex');
@@ -355,7 +356,7 @@ test('the existing-ref marketplace operations stop at the command line before an
 
 test('every act refuses observations older than the maximum age, and check reports the expiry', async () => {
   const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
-  const stale = utcSeconds(Date.now() - 24 * 60 * 60 * 1000 - 60 * 1000);
+  const stale = utcSeconds(Date.now() - MAX_OBSERVATION_AGE_MS - 60 * 1000);
   for (const operation of ['tag', 'draft', 'publish', 'marketplace']) {
     const dir = mkdtempSync(join(tmpdir(), `repack-expired-${operation}-`));
     try {
@@ -376,12 +377,98 @@ test('the boundary refuses evidence that expires while the act runs', async () =
     let custody;
     const factory = options => {
       custody = options.boundary();
-      // The observation is an hour old; a day later it is past the limit.
-      Date.now = () => realNow() + 24 * 60 * 60 * 1000;
+      // The observation is an hour old, so it is past the limit once the clock
+      // moves on by the whole maximum age.
+      Date.now = () => realNow() + MAX_OBSERVATION_AGE_MS;
       options.boundary();
       return assert.fail('expired boundary accepted');
     };
     await assert.rejects(runPublicationCli(['tag', file, ...approved(file)], factory), error => error.message === 'observation evidence expired');
     assert.equal(custody.operation, 'tag');
   } finally { Date.now = realNow; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('check and the acts agree on freshness to the millisecond of the limit', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-limit-'));
+  const realNow = Date.now;
+  try {
+    const { file } = actRequest(dir, 'publish');
+    const limit = Date.parse(observedAt) + MAX_OBSERVATION_AGE_MS;
+    for (const [now, evidenceFresh, stop] of [[limit, true, 'adapter reached'], [limit + 1, false, 'observation evidence expired']]) {
+      Date.now = () => now;
+      assert.equal((await runPublicationCli(['check', file, ...approved(file)], noAdapter)).evidenceFresh, evidenceFresh);
+      await assert.rejects(runPublicationCli(['publish', file, ...approved(file)], () => { throw Error('adapter reached'); }), error => error.message === stop);
+    }
+  } finally { Date.now = realNow; rmSync(dir, { recursive: true, force: true }); }
+});
+
+// What can go wrong during the provider reads that follow the last boundary
+// confirmation. `none` is the control: the same run then sends its write.
+const duringReads = {
+  none: { act() {}, stop: null },
+  expiry: { act: () => { const { now } = Date; Date.now = () => now() + MAX_OBSERVATION_AGE_MS; }, stop: 'observation evidence expired' },
+  'changed packet': { act: request => fs.appendFileSync(request.exposurePacket.path, ' '), stop: 'evidence digest mismatch' },
+  'changed boundary': { act: request => fs.appendFileSync(request.boundary.path, ' '), stop: 'evidence digest mismatch' },
+};
+
+test('evidence that expires or changes during the reads before a draft write stops that write', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const { githubAdapter } = await import('../scripts/lib/repack-github.mjs');
+  const realNow = Date.now;
+  for (const [name, { act, stop }] of Object.entries(duringReads)) {
+    const dir = mkdtempSync(join(tmpdir(), 'repack-draft-reads-')), fakeDir = mkdtempSync(join(process.cwd(), '.fixture-fresh-gh-'));
+    try {
+      const { file, request } = actRequest(dir, 'draft');
+      const gh = join(fakeDir, 'gh.cjs'), log = join(fakeDir, 'writes');
+      // Serves the tag and an empty release list, and logs any other request.
+      fs.writeFileSync(gh, `#!${process.execPath}
+const fs=require('fs'), a=process.argv.slice(2);
+if(a.length===2&&a[1].includes('/git/ref/tags/')) process.stdout.write(JSON.stringify({ref:'refs/tags/${request.tag}',object:{type:'commit',sha:'${request.commit}'}}));
+else if(a.length===2&&a[1].includes('/releases?per_page=100&page=')) process.stdout.write('[]');
+else { fs.appendFileSync(${JSON.stringify(log)}, a.join(' ')+'\\n'); process.stdout.write('{}'); }
+`, { mode: 0o755 });
+      let providers = 0;
+      const factory = options => githubAdapter({ ...options, ghExecutable: gh, verifyProvider: () => { if (++providers === 1) act(request); } });
+      // The control's create is accepted but never listed, so its readback stops it.
+      await assert.rejects(runPublicationCli(['draft', file, ...approved(file)], factory), error => error.message === (stop ?? 'draft conflict or failed readback'), name);
+      const writes = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+      assert.equal(writes.length, stop ? 0 : 1, name);
+      assert.equal(providers, stop ? 1 : 2, name);
+    } finally { Date.now = realNow; rmSync(dir, { recursive: true, force: true }); rmSync(fakeDir, { recursive: true, force: true }); }
+  }
+});
+
+test('evidence that expires or changes during the reads before a tag push stops the push', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const { githubAdapter } = await import('../scripts/lib/repack-github.mjs');
+  const { pushTag } = await import('../scripts/lib/repack-tag-transport.mjs');
+  const realNow = Date.now;
+  for (const [name, { act, stop }] of Object.entries(duringReads)) {
+    const dir = mkdtempSync(join(tmpdir(), 'repack-tag-reads-')), fakeDir = mkdtempSync(join(process.cwd(), '.fixture-fresh-gh-'));
+    try {
+      const { file, request } = actRequest(dir, 'tag');
+      const gh = join(fakeDir, 'gh.cjs'), state = join(fakeDir, 'tag');
+      fs.writeFileSync(gh, `#!${process.execPath}
+const fs=require('fs'), f=${JSON.stringify(state)};
+if(!fs.existsSync(f)) { console.error('not found (HTTP 404)'); process.exit(1); }
+process.stdout.write(JSON.stringify({ref:'refs/tags/${request.tag}',object:{type:'commit',sha:fs.readFileSync(f,'utf8')}}));
+`, { mode: 0o755 });
+      let repositoryReads = 0, pushes = 0;
+      const exec = (program, args) => {
+        if (program === '/usr/bin/git') { pushes++; fs.writeFileSync(state, request.commit); return ''; }
+        if (args[0] === 'auth') return JSON.stringify([{ active: true, login: 'nisavid', state: 'success', gitProtocol: 'https', tokenSource: 'keyring' }]);
+        if (args[1] === 'user') return JSON.stringify({ login: 'nisavid' });
+        // The second repository read is the last one before the push.
+        if (++repositoryReads === 2) act(request);
+        return JSON.stringify({ full_name: 'nisavid/impeccable', push: true });
+      };
+      const factory = options => githubAdapter({ ...options, ghExecutable: gh, tagPush: input => pushTag(input, { exec, bindExecutable: () => () => {} }) });
+      const run = runPublicationCli(['tag', file, ...approved(file)], factory);
+      if (stop) await assert.rejects(run, error => error.message === stop, name);
+      else assert.deepEqual(await run, { outcome: 'tag-verified' });
+      assert.equal(pushes, stop ? 0 : 1, name);
+      assert.equal(repositoryReads, stop ? 2 : 3, name);
+    } finally { Date.now = realNow; rmSync(dir, { recursive: true, force: true }); rmSync(fakeDir, { recursive: true, force: true }); }
+  }
 });

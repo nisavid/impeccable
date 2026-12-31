@@ -6,15 +6,22 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pushTag, tagPushArgs } from '../scripts/lib/repack-tag-transport.mjs';
 
+const confirmFresh = () => {};
+
 test('stops before invoking Git when object inventory is missing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tag-transport-test-'));
   try {
-    assert.throws(() => pushTag({ repository: 'nisavid/impeccable', objectDirectory: dir, tag: 'repack-v4.10.0', commit: 'a'.repeat(40) }), /invalid/);
+    assert.throws(() => pushTag({ repository: 'nisavid/impeccable', objectDirectory: dir, tag: 'repack-v4.10.0', commit: 'a'.repeat(40), confirmFresh }), /invalid/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('rejects a noncanonical destination before invoking Git', () => {
-  assert.throws(() => pushTag({ repository: '../other', objectDirectory: '/tmp', tag: 'repack-v4.10.0', commit: 'a'.repeat(40) }), /invalid/);
+  assert.throws(() => pushTag({ repository: '../other', objectDirectory: '/tmp', tag: 'repack-v4.10.0', commit: 'a'.repeat(40), confirmFresh }), /invalid/);
+});
+
+test('refuses a push without a freshness check before binding any executable', () => {
+  const commit = 'a'.repeat(40), seam = { exec: () => assert.fail('command run'), bindExecutable: () => assert.fail('executable bound') };
+  assert.throws(() => pushTag({ repository: 'nisavid/impeccable', objectDirectory: '/tmp', expectedObjects: [commit], tag: 'repack-v4.10.0', commit }, seam), error => error.message === 'invalid tag transport input');
 });
 
 // Runs the argv pushTag ships against a local bare receiver. Only the GitHub
@@ -70,11 +77,14 @@ test('pushTag runs end to end through its seam and creates only an absent tag', 
     git(root, 'init', '-q', source); git(root, 'init', '--bare', '-q', remote);
     writeFileSync(stub, '#!/bin/sh\n[ "$1" = get ] && printf "username=stub\\npassword=stub-credential\\n"\nexit 0\n', { mode: 0o755 });
     const commit = label => { git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', label); return git(source, 'rev-parse', 'HEAD'); };
+    // The receiver already holds an earlier release's tag, which no push moves.
+    const earlier = commit('earlier'), earlierRef = 'refs/tags/repack-v4.9.0';
+    git(source, 'push', '-q', remote, `${earlier}:${earlierRef}`);
     const candidate = commit('candidate'), competitor = commit('competitor');
     const objects = sha => git(source, 'rev-list', '--objects', '--no-object-names', sha).split('\n');
     const tag = 'repack-v4.10.0', ref = `refs/tags/${tag}`;
     const allowed = ['PATH', 'HOME', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT', 'GIT_NO_REPLACE_OBJECTS', 'GIT_NO_LAZY_FETCH', 'LC_ALL', 'GH_PROMPT_DISABLED', 'GH_NO_UPDATE_NOTIFIER', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'];
-    const run = (sha, login = 'nisavid') => {
+    const run = (sha, { login = 'nisavid', fresh = () => {} } = {}) => {
       const events = [], bound = [], checks = {}, failures = [];
       const exec = (file, args, options) => {
         if (file === '/usr/bin/gh') {
@@ -100,25 +110,32 @@ test('pushTag runs end to end through its seam and creates only an absent tag', 
         return execFileSync('/usr/bin/git', args.map(arg => swaps.find(([from]) => from === arg)?.[1] ?? arg), options);
       };
       const bindExecutable = path => { bound.push(path); checks[path] = 0; return () => { checks[path]++; }; };
-      try { return { result: pushTag({ repository: 'nisavid/impeccable', objectDirectory: join(source, '.git/objects'), expectedObjects: objects(sha), tag, commit: sha }, { exec, bindExecutable }), events, bound, checks, failures }; }
+      try { return { result: pushTag({ repository: 'nisavid/impeccable', objectDirectory: join(source, '.git/objects'), expectedObjects: objects(sha), tag, commit: sha, confirmFresh: () => { events.push('fresh'); fresh(); } }, { exec, bindExecutable }), events, bound, checks, failures }; }
       catch (error) { return { error, events, bound, checks, failures }; }
     };
-    const refused = run(candidate, 'other');
+    const refused = run(candidate, { login: 'other' });
     assert.match(refused.error.message, /tag provider unavailable or mismatched/);
     assert.deepEqual(refused.events, ['provider']);
     assert.equal(spawnSync('/usr/bin/git', ['--git-dir', remote, 'rev-parse', '--verify', '-q', ref], { env }).status, 1);
+    // The check runs after the last provider read, and its refusal is not
+    // reported as an unknown push outcome.
+    const expired = run(candidate, { fresh: () => { throw Error('observation evidence expired'); } });
+    assert.equal(expired.error?.message, 'observation evidence expired');
+    assert.deepEqual(expired.events, ['provider', 'provider', 'provider', 'provider', 'provider', 'provider', 'fresh']);
+    assert.equal(git(root, '--git-dir', remote, 'for-each-ref', '--format=%(refname)'), earlierRef);
     const created = run(candidate);
     assert.equal(created.error, undefined);
     assert.deepEqual(created.bound, ['/usr/bin/git', '/usr/bin/gh']);
-    assert.deepEqual(created.events, ['provider', 'provider', 'provider', 'provider', 'provider', 'provider', 'push', 'provider', 'provider', 'provider']);
+    assert.deepEqual(created.events, ['provider', 'provider', 'provider', 'provider', 'provider', 'provider', 'fresh', 'push', 'provider', 'provider', 'provider']);
     assert.equal(created.checks['/usr/bin/git'], 2);
     assert.equal(git(root, '--git-dir', remote, 'rev-parse', ref), candidate);
     assert.equal(git(root, '--git-dir', remote, 'cat-file', '-t', ref), 'commit');
-    assert.equal(git(root, '--git-dir', remote, 'for-each-ref', '--format=%(refname)'), ref);
+    assert.deepEqual(git(root, '--git-dir', remote, 'for-each-ref', '--format=%(refname)').split('\n'), [ref, earlierRef]);
     const competing = run(competitor);
     assert.equal(competing.error?.message, 'tag push failed or outcome unknown');
     assert.deepEqual([...created.failures, ...competing.failures], []);
     assert.ok(competing.events.includes('push'));
     assert.equal(git(root, '--git-dir', remote, 'rev-parse', ref), candidate);
+    assert.equal(git(root, '--git-dir', remote, 'rev-parse', earlierRef), earlier);
   } finally { delete process.env[planted]; rmSync(root, { recursive: true, force: true }); }
 });

@@ -16,7 +16,9 @@ export function validateReleaseTarget({ repository, remote, request }) {
 
 // The caller must establish the single-coordinator and fresh-inventory
 // preconditions outside GitHub. This adapter does not establish either.
-export function githubAdapter({ repository, remote, request, boundary, qualification, tagPush = pushTag, verifyProvider, ghExecutable = '/usr/bin/gh', environment, timeoutMs = 30000 }) {
+// `confirmFresh` throws once the evidence has expired; an adapter built without
+// it can read but not write.
+export function githubAdapter({ repository, remote, request, boundary, qualification, confirmFresh = () => { throw Error('evidence freshness check unavailable'); }, tagPush = pushTag, verifyProvider, ghExecutable = '/usr/bin/gh', environment, timeoutMs = 30000 }) {
   validateReleaseTarget({ repository, remote, request });
   const title = releaseTitle(request.tag);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('invalid provider timeout');
@@ -75,7 +77,7 @@ export function githubAdapter({ repository, remote, request, boundary, qualifica
     return { releaseId: row.id, asset: matches[0] ?? null, inventory: assets.map(a => ({ id: a.id, name: a.name, size: a.size })) };
   };
 
-  const mutate = action => { checkGh(); provider(); try { return action(); } finally { checkGh(); provider(); } };
+  const mutate = action => { checkGh(); provider(); confirmFresh(); try { return action(); } finally { checkGh(); provider(); } };
   return {
     async verifyBoundary() { return boundary(); },
     async verifyQualification() { return qualification(); },
@@ -89,7 +91,7 @@ export function githubAdapter({ repository, remote, request, boundary, qualifica
         throw e;
       }
     },
-    async createTag(commit) { tagPush({ repository, objectDirectory: request.objectDirectory, expectedObjects: request.expectedObjects, tag: request.tag, commit }); },
+    async createTag(commit) { tagPush({ repository, objectDirectory: request.objectDirectory, expectedObjects: request.expectedObjects, tag: request.tag, commit, confirmFresh }); },
     async readDraft() { const row = release(); return row && { id: row.id, tag: row.tag_name, title: row.name, draft: row.draft, prerelease: row.prerelease }; },
     async createDraft() { mutate(() => api(path('releases'), ['--method', 'POST', '-f', `tag_name=${request.tag}`, '-f', `name=${title}`, '-F', 'draft=true', '-F', 'prerelease=false'])); },
     async readRelease() { const row = release(); return row && { id: row.id, tag: row.tag_name, title: row.name, draft: row.draft, prerelease: row.prerelease }; },

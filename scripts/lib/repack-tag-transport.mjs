@@ -12,9 +12,11 @@ export function tagPushArgs({ bare, hooks, tag, commit }) {
 
 // The second argument is a test seam: it replaces the process runner shared by
 // the push and the provider check, and the executable binding. Production
-// callers pass only the first argument.
-export function pushTag({ repository, objectDirectory, expectedObjects, tag, commit }, { exec = execFileSync, bindExecutable = bindHostExecutable } = {}) {
-  if (repository !== 'nisavid/impeccable' || !/^repack-v[0-9A-Za-z.+-]+$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit) || !Array.isArray(expectedObjects) || !expectedObjects.includes(commit) || expectedObjects.some(id => !/^[a-f0-9]{40}$/.test(id))) throw Error('invalid tag transport input');
+// callers pass only the first argument. `confirmFresh` throws once the evidence
+// has expired; it runs last before the push, outside the unknown-outcome catch,
+// because no push has started.
+export function pushTag({ repository, objectDirectory, expectedObjects, tag, commit, confirmFresh }, { exec = execFileSync, bindExecutable = bindHostExecutable } = {}) {
+  if (repository !== 'nisavid/impeccable' || !/^repack-v[0-9A-Za-z.+-]+$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit) || !Array.isArray(expectedObjects) || !expectedObjects.includes(commit) || expectedObjects.some(id => !/^[a-f0-9]{40}$/.test(id)) || typeof confirmFresh !== 'function') throw Error('invalid tag transport input');
   const checks = ['/usr/bin/git', '/usr/bin/gh'].map(path => bindExecutable(path));
   const check = () => checks.forEach(checkIdentity => checkIdentity());
   const provider = () => verifyTagProvider(exec, '/usr/bin/gh', checks[1]);
@@ -22,7 +24,7 @@ export function pushTag({ repository, objectDirectory, expectedObjects, tag, com
   return withIsolatedObjects({ objectDirectory, commit, expectedObjects }, ({ bare, root, env }) => {
     const transportEnv = { ...env, HOME: process.env.HOME, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}), ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}) };
     const args = tagPushArgs({ bare, hooks: root, tag, commit });
-    check(); provider();
+    check(); provider(); confirmFresh();
     try { exec('/usr/bin/git', args, { cwd: root, env: transportEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 }); }
     catch { throw Error('tag push failed or outcome unknown'); }
     check(); provider();
