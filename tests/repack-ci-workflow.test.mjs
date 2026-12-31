@@ -89,7 +89,7 @@ test('is the expected workflow, with LF or CRLF endings, script comments, or any
     assert.notEqual(commented, workflow);
     assertAsExpected(commented);
   }
-  const spaced = workflow.replace('    if: always()\n', '\n    # Report even when a needed job fails.\n    if: always()\n');
+  const spaced = workflow.replace('\n    if: always()\n', '\n\n    # Report even when a needed job fails.\n    if: always()\n');
   assert.notEqual(spaced, workflow);
   assertAsExpected(spaced);
 });
@@ -109,10 +109,10 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
     'if on the suite step': [[suite, `${suite}        if: false\n`]],
     'if opening a step': [[suite, '      - if: false\n        name: Run repack tests\n']],
     'if on the gate step': [[gateStep, `${gateStep}        if: false\n`]],
-    'gate condition changed in place': [['    if: always()\n', '    if: success()\n']],
+    'gate condition changed in place': [['\n    if: always()\n', '\n    if: success()\n']],
     'if on the suite job': [['  repack-tests:\n', '  repack-tests:\n    if: false\n']],
     'quoted if': [[suite, `${suite}        "if": false\n`]],
-    'if moved off the gate job': [['    if: always()\n', ''], ['  repack-tests:\n', '  repack-tests:\n    if: always()\n']],
+    'if moved off the gate job': [['\n    if: always()\n', '\n'], ['  repack-tests:\n', '  repack-tests:\n    if: always()\n']],
     'shell on the suite step': [[suite, `${suite}        shell: true {0}\n`]],
     'shell on the gate step': [[gateStep, `${gateStep}        shell: true {0}\n`]],
     'working-directory on the suite step': [[suite, `${suite}        working-directory: docs\n`]],
@@ -156,7 +156,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
   }
 });
 
-const assertLeavesGateName = (name, text) => assert.doesNotMatch(live(text).join('\n'), /repack-gate/, `${name} uses the gate name`);
+const assertLeavesGateName = (name, text) => assert.doesNotMatch(live(text).join('\n'), /repack-gate(?![\w-])/, `${name} uses the gate name`);
 
 test('leaves the gate name to this workflow', () => {
   for (const name of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
@@ -164,6 +164,7 @@ test('leaves the gate name to this workflow', () => {
   }
   assert.throws(() => assertLeavesGateName('another.yml', 'jobs:\n  repack-gate:\n'), assert.AssertionError);
   assertLeavesGateName('another.yml', '# Unlike repack-gate, this reports nothing.\njobs:\n');
+  assertLeavesGateName('another.yml', '        run: node --test tests/repack-gate3.test.mjs\n');
 });
 
 // The lines from `from` on, up to the first one indented less than `indent`.
@@ -178,6 +179,9 @@ test('the gate passes only when every needed job succeeded', { skip: process.pla
   const lines = live(workflow);
   const gate = lines.indexOf('  repack-gate:');
   const job = gate < 0 ? [] : block(lines, gate + 1, '    ');
+  // A job the gate does not need can fail while the gate passes.
+  const jobs = lines.slice(lines.indexOf('jobs:') + 1).filter(line => /^  \S/.test(line)).map(line => line.trim().replace(/:$/, ''));
+  assert.ok(job.includes(`    needs: [${jobs.filter(name => name !== 'repack-gate').join(', ')}]`), 'the gate does not need every other job');
   const run = job.indexOf('        run: |');
   const script = run < 0 ? '' : block(job, run + 1, '          ').join('\n');
   assert.ok(script, 'the gate has no script');
