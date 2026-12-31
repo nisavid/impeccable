@@ -617,13 +617,15 @@ describe('walk consent rules', () => {
     };
     win.window = win.globalThis = win.self = win.top = win.parent = win;
     doc.defaultView = win;
-    vm.runInNewContext(consentRules, win);
+    vm.createContext(win);
+    vm.runInContext(consentRules, win);
 
     const classify = (label) => {
       button.innerText = label;
       popup.innerText = `We use cookies on this site.\n${label}`;
       const started = performance.now();
-      const popups = win.autoconsentHeuristics.getPotentialPopups();
+      // The timeout stops a backtracking regex mid-match; a plain call would hang before the elapsed time is checked.
+      const popups = vm.runInContext('autoconsentHeuristics.getPotentialPopups()', win, { timeout: 2000 });
       return { ms: performance.now() - started, kind: popups[0]?.buttons[0]?.regexClassification };
     };
 
