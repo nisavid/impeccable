@@ -10,10 +10,9 @@ import { claudePluginSkill, claudeProjectSkill, claudeSkillFile, file, fixture, 
 import { sha256 } from '../scripts/repack.mjs';
 
 const keys = generateKeyPairSync('ed25519');
-const codexSkill = '---\nname: impeccable\nversion: 4.8.0\n---\nRead [guide](reference/guide.md).\n';
 // Applies one text change to the SKILL.md of one package and leaves the other's alone.
 const packages = {
-  Codex: change => fixture(skills => { skills[0] = file('SKILL.md', change(codexSkill)); }, [], { keys }),
+  Codex: change => fixture(skills => { skills[0] = file('SKILL.md', change(skills[0].bytes.toString())); }, [], { keys }),
   Claude: change => fixture(undefined, [], { keys, changeClaude: claudeSkillFile('SKILL.md', change(claudeProjectSkill), { staged: change(claudePluginSkill) }) }),
 };
 const enrollment = { Codex: policy => policy, Claude: policy => policy.claude };

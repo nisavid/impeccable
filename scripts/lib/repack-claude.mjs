@@ -1,6 +1,5 @@
 import { safePath } from './repack-zip.mjs';
 import { checkedFile, fail, FORK_REPOSITORY_URL, hash, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
-import { AGENT_SOURCE_PREFIX, HOOKS_SOURCE, needsReviewedPin, SKILL_SOURCE_PREFIX } from './repack-claude-review.mjs';
 import { PROJECT_SCRIPTS, rewriteAgentMarkdown, rewriteSkillMarkdown } from './repack-claude-rewrite.mjs';
 import { requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
@@ -15,7 +14,15 @@ const PLUGIN_PREFIX = 'plugins/impeccable/';
 const PLUGIN_LAUNCHER = '${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable';
 // The PowerShell half of the dual-shell hook form names the Windows launcher.
 const PLUGIN_WINDOWS_LAUNCHER = '$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd';
+
+// Where upstream's plugin files sit in the source commit. The hooks file and
+// every agent need a reviewed pin. No file under SKILL_SOURCE_PREFIX may have
+// one: runtime files and executables are bound by their equality with the
+// reviewed Codex copy, and the rest is copied content.
 const HOOKS_SOURCE_PREFIX = 'plugin/hooks/';
+const HOOKS_SOURCE = `${HOOKS_SOURCE_PREFIX}hooks.json`;
+const AGENT_SOURCE_PREFIX = 'plugin/agents/';
+export const SKILL_SOURCE_PREFIX = 'plugin/skills/impeccable/';
 
 const ENROLLMENT_KEYS = ['agentsPrefix', 'excludedSourcePaths', 'hooks', 'projectHooksPath', 'skillFrontmatterKeys', 'skillPrefix', 'sourceFiles'];
 
@@ -41,34 +48,33 @@ function requireEnrollment(claude) {
 export const isBuiltFromSignedCopy = path => path.startsWith(SKILL_SOURCE_PREFIX) || path.startsWith(AGENT_SOURCE_PREFIX);
 
 // The staged listing is every file of the selected commit's plugin/ subtree.
-// Each must be pinned, on the reviewed exclusion list, or copied content, which
-// is compared with the built files instead. Each pinned or excluded path must be
-// staged.
+// Each must be pinned, on the reviewed exclusion list, or part of the skill,
+// which is compared with the built files instead. Each pinned or excluded path
+// must be staged.
 function requireCompleteInventory(listing, claude) {
   if (!Array.isArray(listing) || listing.some(entry => typeof entry !== 'string')) fail('A staged listing of the plugin tree is required.');
   const enrolled = new Set([...claude.sourceFiles.map(pin => pin.path), ...claude.excludedSourcePaths]);
   const staged = new Set(listing);
-  const isCopiedContent = entry => isBuiltFromSignedCopy(entry) && !needsReviewedPin(entry);
-  const unlisted = listing.filter(entry => !enrolled.has(entry) && !isCopiedContent(entry)).sort();
+  const unlisted = listing.filter(entry => !enrolled.has(entry) && !entry.startsWith(SKILL_SOURCE_PREFIX)).sort();
   if (unlisted.length) fail(`Staged plugin file is not enrolled: ${unlisted[0]}`);
   const missing = [...enrolled].filter(entry => !staged.has(entry)).sort();
   if (missing.length) fail(`Enrolled plugin path is missing from the staged plugin tree: ${missing[0]}`);
 }
 
 // Splits the reviewed pins into the hooks file, whose bytes the package takes
-// from the source commit, and the pins that built files must match.
+// from the source commit, and the agent pins, which the built agents must match.
 function classifyPins(pins) {
-  const reviewed = new Map();
+  const agents = new Map();
   let hooks;
   for (const pin of pins) {
     const isAgent = pin.path.startsWith(AGENT_SOURCE_PREFIX) && !pin.path.slice(AGENT_SOURCE_PREFIX.length).includes('/');
     if (pin.path === HOOKS_SOURCE) hooks = pin;
-    else if (isAgent || pin.path.startsWith(SKILL_SOURCE_PREFIX)) reviewed.set(pin.path, pin);
+    else if (isAgent) agents.set(pin.path, pin);
     else fail(`Unsupported Claude supplemental source: ${pin.path}`);
-    if ((pin === hooks || isAgent) && pin.mode !== 0o644) fail('Claude hooks and agents must be pinned as 0644 files.');
+    if (pin.mode !== 0o644) fail('Claude hooks and agents must be pinned as 0644 files.');
   }
   if (!hooks) fail('Claude hooks source required.');
-  return { reviewed, hooks };
+  return { agents, hooks };
 }
 
 // Builds one folder of the plugin from the signed Claude copy: each markdown
@@ -99,10 +105,9 @@ function requireStagedEquality(built, pluginListing, pluginFiles) {
   if (staged.size) fail(`Staged plugin file is missing from the signed Claude copy: ${[...staged.keys()].sort()[0]}`);
 }
 
-function requireReviewedPins(built, pins) {
-  const expected = built.filter(file => needsReviewedPin(file.pluginPath));
-  same(expected.map(file => file.pluginPath).sort(), [...pins.keys()].sort(), 'Built Claude files that need a reviewed pin differ from the pinned ones.');
-  for (const { pluginPath, mode, bytes } of expected) {
+function requireReviewedPins(agents, pins) {
+  same(agents.map(file => file.pluginPath).sort(), [...pins.keys()].sort(), 'Built Claude agents differ from the pinned ones.');
+  for (const { pluginPath, mode, bytes } of agents) {
     const pin = pins.get(pluginPath);
     if (pin.mode !== mode || pin.sha256 !== hash(bytes)) fail(`Built Claude file differs from its reviewed pin: ${pluginPath}`);
   }
@@ -194,7 +199,7 @@ export function buildClaudePackage({ archive, codexSkill, policy, pins: pinList,
   requireSkillIdentity(skill);
   requireFrontmatterKeys(skill, claude.skillFrontmatterKeys, 'Claude');
   requireStagedEquality([...skill, ...agents], pluginListing, pluginFiles);
-  requireReviewedPins([...skill, ...agents], pins.reviewed);
+  requireReviewedPins(agents, pins.agents);
   requireEnrolledRuntime(skill, codexSkill, policy);
   validateSupportLinks(skill, new Map(skill.map(file => [file.name, file])));
   // The listing now equals the hooks file, the enrolled exclusions, and the paths

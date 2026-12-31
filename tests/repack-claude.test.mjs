@@ -340,6 +340,14 @@ test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () 
   rejects(repin(fixture(), 'plugin/agents/impeccable-documenter.md', { bytes: 'Other\n' }), /Staged plugin file differs from the file built from the signed Claude copy: plugin\/agents\/impeccable-documenter\.md/);
   rejects(repin(fixture(), 'plugin/agents/impeccable-documenter.md', { mode: 0o755 }), /Claude hooks and agents must be pinned as 0644 files/);
 
+  // An agent changed in both the signed copy and the staged tree still differs from
+  // its reviewed pin, even when the pinned source bytes are supplied unchanged.
+  const agentPath = 'plugin/agents/impeccable-documenter.md';
+  const changeAgent = text => text.replace('document`', 'other`');
+  const unreviewedAgent = withArchive(archive => { archive.agents = [file('impeccable-documenter.md', changeAgent(claudeProjectAgent))]; });
+  unreviewedAgent.pluginFiles = unreviewedAgent.pluginFiles.map(entry => entry.path === agentPath ? { ...entry, bytes: Buffer.from(changeAgent(claudePluginAgent)) } : entry);
+  rejects(unreviewedAgent, { message: `Built Claude file differs from its reviewed pin: ${agentPath}` });
+
   // The enrollment covers the staged plugin tree outside the skill: an unpinned agent,
   // an unclassified plugin entry, and a stale pin or exclusion all fail.
   for (const path of ['plugin/agents/plugin-only.md', 'plugin/commands/design.md', 'plugin/README.md']) {
@@ -404,6 +412,10 @@ test('fails closed on changed, missing, malformed, or unsafe Claude inputs', () 
   rejects(rebind(projectPath), /Claude package references the project-relative skill path: NOTICE\.md/);
   const renamed = text => text.replace('name: impeccable', 'name: renamed');
   rejects(release(claudeSkillFile('SKILL.md', renamed(claudeProjectSkill), { staged: renamed(claudePluginSkill) })), /Unexpected upstream skill identity/);
+
+  // The Claude skill's own links are checked, whatever the Codex copy links to.
+  const brokenLink = text => `${text}Read [missing](reference/missing.md).\n`;
+  rejects(release(claudeSkillFile('SKILL.md', brokenLink(claudeProjectSkill), { staged: brokenLink(claudePluginSkill) })), { message: 'Missing or escaping relative support reference: SKILL.md: reference/missing.md' });
 
   // One pin shape, and no enrollment field that carries nothing.
   const oldShape = fixture();

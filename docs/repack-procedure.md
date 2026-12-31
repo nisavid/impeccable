@@ -145,7 +145,7 @@ Add a `claude` object to the reviewed policy only for a Claude delivery. Without
 | `sourceFiles` | `plugin/hooks/hooks.json` and every `plugin/agents/*.md` file at the selected commit, each with `path`, `mode`, and `sha256` |
 | `excludedSourcePaths` | Sorted paths of every file in the selected commit's `plugin/` subtree outside the skill, agents, and hooks, such as `plugin/.claude-plugin/plugin.json`, reviewed as outside the Claude package |
 
-The enrollment has exactly these seven fields. Agents and hooks must be `0644`. A pin under `plugin/skills/impeccable/` fails with a message that names each pin to remove. `scripts/lib/repack-claude-review.mjs` decides which files need a pin.
+The enrollment has exactly these seven fields. Agents and hooks must be `0644`. A pin under `plugin/skills/impeccable/` fails with a message that names each pin to remove.
 
 Stage the commit's complete `plugin/` subtree under `sourceRoot/plugin/`, for example with `git archive <commit> plugin | tar -x -C <sourceRoot>`. List the staged tree with `(cd <sourceRoot> && find plugin -type f -print0 | LC_ALL=C sort -z)` and the commit with `git ls-tree -r --name-only -z <commit> -- plugin | LC_ALL=C sort -z`, both as NUL-terminated names so that Git quotes none of them, confirm they are identical (`export-ignore` attributes can drop files from an archive), and retain both outputs as enrollment evidence. The tool does not authenticate the staged tree against the commit, so these outputs are the evidence that it is complete. Compare each pinned file with the selected commit's Git blob, as for the other supplemental files.
 

@@ -3,8 +3,7 @@ import { readZip, writeZip, safePath } from './repack-zip.mjs';
 import { signaturePayload } from '../sign-bundle.mjs';
 import { allocateVersion, parseStableVersion } from './repack-version.mjs';
 import { checkedFile, digest, fail, FORK_REPOSITORY_URL, hash, inputsDigest, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
-import { buildClaudePackage } from './repack-claude.mjs';
-import { needsReviewedPin, SKILL_SOURCE_PREFIX } from './repack-claude-review.mjs';
+import { buildClaudePackage, SKILL_SOURCE_PREFIX } from './repack-claude.mjs';
 import { requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
 export { jsonBytes };
@@ -28,7 +27,7 @@ export function sourcePins(pin, policy) {
   if (new Set(pins.map(record => record.path)).size !== pins.length) fail('Duplicate source pin.');
   // An older policy pins the copied skill content. Ignoring those pins would let
   // them look enforced, so the policy must drop them.
-  const copied = pins.map(record => record.path).filter(path => path.startsWith(SKILL_SOURCE_PREFIX) && !needsReviewedPin(path));
+  const copied = pins.map(record => record.path).filter(path => path.startsWith(SKILL_SOURCE_PREFIX));
   if (copied.length) fail(`Claude enrollment must not pin copied skill content; remove these entries from policy.claude.sourceFiles: ${copied.sort().join(', ')}`);
   return pins;
 }
