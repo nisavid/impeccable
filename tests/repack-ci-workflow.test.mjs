@@ -21,7 +21,7 @@ const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{4
 // The whole workflow. Its triggers, token, runners, environment, conditions,
 // and commands all decide whether the gate means anything, so a change to any
 // live line is made here too. A changed line may also need the matching anchor
-// in the mutation table, in the test that refuses changes.
+// in these tests.
 const expected = [
   'name: Fork repack tests',
   'on:',
@@ -87,11 +87,11 @@ test('is the expected workflow, with LF or CRLF endings, script comments, or any
   }
   for (const comment of ['Every needed job, by result.', 'Each job’s résultat — no exceptions ✓']) {
     const commented = workflow.replace('        run: |\n', `        run: |\n          # ${comment}\n`);
-    assert.notEqual(commented, workflow);
+    assert.notEqual(commented, workflow, 'no line is "        run: |": update the anchor in the first test of tests/repack-ci-workflow.test.mjs');
     assertAsExpected(commented);
   }
   const spaced = workflow.replace('\n    if: always()\n', '\n\n    # Report even when a needed job fails.\n    if: always()\n');
-  assert.notEqual(spaced, workflow);
+  assert.notEqual(spaced, workflow, 'no line is "    if: always()": update the anchor in the first test of tests/repack-ci-workflow.test.mjs');
   assertAsExpected(spaced);
 });
 
@@ -184,16 +184,19 @@ const block = (lines, from, indent) => {
 test('the gate passes only when every needed job succeeded', { skip: process.platform === 'win32' && 'the gate step is a bash script' }, () => {
   // Only the gate job's own lines, so that no other job's script runs here.
   const lines = live(workflow);
-  const gate = lines.indexOf('  repack-gate:');
+  const key = line => line.replace(/\s+#.*$/, '');
+  const gate = lines.findIndex(line => key(line) === '  repack-gate:');
   const job = gate < 0 ? [] : block(lines, gate + 1, '    ');
   // A job the gate does not need can fail while the gate passes.
-  const jobs = lines.slice(lines.indexOf('jobs:') + 1).filter(line => /^  \S/.test(line)).map(line => line.trim().replace(/:$/, ''));
-  const needs = (job.find(line => line.startsWith('    needs: ')) ?? '').match(/\[(.*)\]/)?.[1].split(/, */) ?? [];
-  assert.deepEqual(needs.sort(), jobs.filter(name => name !== 'repack-gate').sort(), 'the gate does not need every other job');
+  const jobs = lines.slice(lines.indexOf('jobs:') + 1).filter(line => /^  \S/.test(line)).map(line => key(line).trim().replace(/:$/, ''));
+  const needs = job.find(line => line.startsWith('    needs:'))?.match(/^    needs: +\[(.*)\]/)?.[1];
+  assert.ok(needs !== undefined, "write the gate's needs on one line: needs: [a, b]");
+  assert.deepEqual(needs.split(',').map(name => name.trim()).sort(), jobs.filter(name => name !== 'repack-gate').sort(), 'the gate does not need every other job');
   const run = job.indexOf('        run: |');
   const script = run < 0 ? '' : block(job, run + 1, '          ').join('\n');
   assert.ok(script, 'the gate has no script');
-  const status = results => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { env: { PATH: process.env.PATH, RESULTS: results } }).status;
+  // GitHub runs a step with no `shell:` as `bash -e`, without pipefail.
+  const status = results => spawnSync('bash', ['-e', '-c', script], { env: { PATH: process.env.PATH, RESULTS: results } }).status;
   assert.equal(status('success'), 0);
   assert.equal(status('success success'), 0);
   for (const results of ['failure', 'cancelled', 'skipped', 'success failure', 'skipped success', '']) {
