@@ -39,6 +39,7 @@ for (const [label, release] of Object.entries(packages)) {
       ['flow mapping', 'name: impeccable\nversion: 4.8.0\n{allowed-tools: Bash}', unsupported('{allowed-tools: Bash}')],
       ['document end marker', 'name: impeccable\nversion: 4.8.0\n...', unsupported('...')],
       ['space before the colon', 'name: impeccable\nversion: 4.8.0\nallowed-tools : Bash', unsupported('allowed-tools : Bash')],
+      ['key after a tab', 'name: impeccable\nversion: 4.8.0\n\tallowed-tools: Bash', unsupported('\tallowed-tools: Bash')],
       ['key after a no-break space', 'name: impeccable\nversion: 4.8.0\n\u00a0allowed-tools: Bash', unsupported('\u00a0allowed-tools: Bash')],
       ['key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\rallowed-tools: Bash', differ('allowed-tools, name, version')],
       ['key after a line separator', 'name: impeccable\nversion: 4.8.0\u2028allowed-tools: Bash', differ('allowed-tools, name, version')],

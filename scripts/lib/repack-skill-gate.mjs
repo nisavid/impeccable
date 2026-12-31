@@ -16,8 +16,9 @@ function frontmatterKeys(text, label) {
   const lines = text.split(/\r?\n/);
   const end = lines.findIndex((line, index) => index > 0 && line.startsWith('---'));
   if (lines[0] !== '---' || lines[end] !== '---') fail(`${label} SKILL.md needs a frontmatter block between two --- lines.`);
-  // YAML indents only with spaces, and a tab cannot start a key.
-  return lines.slice(1, end).flatMap(line => line.split(LINE_BREAK)).filter(line => /^[^ \t]/.test(line)).map(line => {
+  // YAML indents only with spaces. A YAML parser can read a key after a leading
+  // tab as a top-level one, so only a leading space marks an indented line.
+  return lines.slice(1, end).flatMap(line => line.split(LINE_BREAK)).filter(line => /^[^ ]/.test(line)).map(line => {
     const key = /^([A-Za-z][A-Za-z0-9_-]*):/.exec(line)?.[1];
     if (!key) fail(`Unsupported ${label} SKILL.md frontmatter line: ${line}`);
     return key;

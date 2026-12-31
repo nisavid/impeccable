@@ -6,7 +6,8 @@
 //
 // One upstream step is left out on purpose: upstream strips `allowed-tools` from
 // the SKILL.md frontmatter. Here it stays, so the builder's check of the
-// frontmatter keys sees it.
+// frontmatter keys sees it. Enrolling it for Claude never builds: upstream's
+// plugin copy lacks the key, and the built file must equal that copy.
 //
 // Every replacement is a function, so no `$` in it is read as a pattern.
 export const PROJECT_SCRIPTS = '.claude/skills/impeccable/scripts';
