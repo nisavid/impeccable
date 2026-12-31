@@ -1,28 +1,38 @@
-// The fork's repack workflow: what triggers it, what it may do, and whether its
-// gate job fails for every result other than success. Read as text, because Node
-// has no YAML parser and this suite runs without installed dependencies.
+// The fork's repack workflow, compared whole, and whether its gate job fails
+// for every result other than success. Read as text, because Node has no YAML
+// parser and this suite runs without installed dependencies.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const read = name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const workflow = read('fork-repack-tests.yml');
+const read = name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+const workflow = read('fork-repack-tests.yml').replace(/\r\n/g, '\n');
 
-// The lines nested under a key, up to the next line at the key's indent or less.
-function block(text, key, indent = 0) {
-  const lines = text.split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
-  const start = lines.findIndex(line => line === `${' '.repeat(indent)}${key}:`);
-  assert.notEqual(start, -1, `missing ${key}`);
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex(line => line.search(/\S/) <= indent);
-  return rest.slice(0, end === -1 ? rest.length : end);
-}
+// Every line that is neither blank nor a comment.
+const live = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
 
-// The suite job's steps, whole: an empty workspace runs no test and still
-// succeeds. A pattern stands for a pinned action, which Dependabot moves.
+// A pattern stands for a pinned action, which Dependabot moves.
 const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40} # v\\d+\\.\\d+\\.\\d+$`);
-const suiteSteps = [
+
+// The whole workflow. Its triggers, token, runners, environment, conditions,
+// and commands all decide whether the gate means anything, so a change to any
+// live line is made here too.
+const expected = [
+  'name: Fork repack tests',
+  'on:',
+  '  push:',
+  '    branches: [main]',
+  '  pull_request:',
+  'permissions:',
+  '  contents: read',
+  'concurrency:',
+  '  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+  '  cancel-in-progress: true',
+  'jobs:',
+  '  repack-tests:',
+  '    runs-on: ubuntu-24.04',
+  '    timeout-minutes: 10',
   '    steps:',
   '      - name: Checkout repository',
   pinned('checkout'),
@@ -35,50 +45,38 @@ const suiteSteps = [
   '          package-manager-cache: false',
   '      - name: Run repack tests',
   '        run: node --test --test-timeout=180000 tests/repack*.test.mjs',
+  '  repack-gate:',
+  '    needs: [repack-tests]',
+  '    if: always()',
+  '    runs-on: ubuntu-24.04',
+  '    timeout-minutes: 5',
+  '    steps:',
+  '      - name: Require every needed job to succeed',
+  '        env:',
+  "          RESULTS: ${{ join(needs.*.result, ' ') }}",
+  '        run: |',
+  '          echo "needed job results: $RESULTS"',
+  '          [ -n "$RESULTS" ] || exit 1',
+  '          for result in $RESULTS; do',
+  '            [ "$result" = success ] || exit 1',
+  '          done',
 ];
 
-// A step or job can be skipped, or run other than as written, and still report
-// success. The one condition allowed is the one that keeps the gate running.
-function assertRunsAsWritten(text) {
-  const keyed = names => text.split('\n').filter(line => !line.trim().startsWith('#') && new RegExp(`(^|[\\s{,])["']?(${names})["']?\\s*:`).test(line));
-  assert.deepEqual(keyed('if'), ['    if: always()']);
-  assert.ok(block(text, 'repack-gate', 2).includes('    if: always()'), 'the condition belongs to the gate job');
-  assert.deepEqual(keyed('shell|working-directory|defaults|continue-on-error'), []);
-  const job = block(text, 'repack-tests', 2);
-  const steps = job.slice(job.indexOf('    steps:'));
-  assert.equal(steps.length, suiteSteps.length, 'the suite job has other steps');
-  suiteSteps.forEach((line, index) => (line instanceof RegExp ? assert.match : assert.equal)(steps[index], line));
+function assertAsExpected(text) {
+  const lines = live(text);
+  expected.forEach((line, index) => (line instanceof RegExp ? assert.match : assert.equal)(lines[index] ?? '', line));
+  assert.deepEqual(lines.slice(expected.length), [], 'the workflow has more lines');
 }
 
-const jobNames = text => block(text, 'jobs').filter(line => /^ {2}\S/.test(line)).map(line => line.trim().replace(/:$/, ''));
-const gate = block(workflow, 'repack-gate', 2);
-
-test('runs on pushes to main and on every pull request', () => {
-  assert.deepEqual(block(workflow, 'on'), ['  push:', '    branches: [main]', '  pull_request:']);
+test('is the expected workflow, with LF or CRLF endings and any action pin', () => {
+  assertAsExpected(workflow);
+  assertAsExpected(workflow.replaceAll('\n', '\r\n'));
+  const bumped = workflow.replace(/(actions\/[a-z-]+)@[a-f0-9]{40} # v[\d.]+/g, `$1@${'0'.repeat(40)} # v99.0.0`);
+  assert.notEqual(bumped, workflow);
+  assertAsExpected(bumped);
 });
 
-test('holds a read-only token, no secret, and only actions pinned by commit', () => {
-  assert.deepEqual(block(workflow, 'permissions'), ['  contents: read']);
-  assert.equal(workflow.match(/permissions:/g).length, 1, 'no job may widen the token');
-  assert.doesNotMatch(workflow, /secrets\.|environment:/);
-  const actions = [...workflow.matchAll(/uses: (\S+)/g)].map(match => match[1]);
-  assert.ok(actions.length > 0);
-  for (const action of actions) assert.match(action, /@[a-f0-9]{40}$/);
-});
-
-test('runs the repack suites on GitHub-hosted runners', () => {
-  for (const [, runner] of workflow.matchAll(/runs-on: (.+)/g)) assert.equal(runner, 'ubuntu-24.04');
-});
-
-test('ends in one gate that always runs, needs every other job, and has its own name', () => {
-  const others = jobNames(workflow).filter(name => name !== 'repack-gate');
-  assert.ok(gate.includes(`    needs: [${others.join(', ')}]`));
-  assert.ok(!gate.some(line => /^ {4}name:/.test(line)), 'the check is named by the job id');
-  assert.ok(!jobNames(read('ci.yml')).includes('repack-gate'));
-});
-
-test('skips, redirects, or forgives no step', () => {
-  assertRunsAsWritten(workflow);
+test('refuses a change that could skip, redirect, or forgive a step', () => {
   const suite = '      - name: Run repack tests\n';
   const gateStep = '      - name: Require every needed job to succeed\n';
   const run = '        run: node --test --test-timeout=180000 tests/repack*.test.mjs\n';
@@ -98,6 +96,9 @@ test('skips, redirects, or forgives no step', () => {
     'flow-style defaults': [['  repack-tests:\n', '  repack-tests:\n    defaults: { run: { working-directory: docs } }\n']],
     'continue-on-error on the suite step': [[suite, `${suite}        continue-on-error: true\n`]],
     'continue-on-error on the suite job': [['  repack-tests:\n', '  repack-tests:\n    continue-on-error: true\n']],
+    'env on the suite job': [['  repack-tests:\n', '  repack-tests:\n    env:\n      NODE_OPTIONS: --test-only\n']],
+    'env on the workflow': [['jobs:\n', 'env:\n  NODE_OPTIONS: --test-only\njobs:\n']],
+    'early exit in the gate': [['        run: |\n', '        run: |\n          [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0\n']],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
     'checkout after the suite step': [[checkout, ''], [run, `${run}\n${checkout}`]],
@@ -110,15 +111,20 @@ test('skips, redirects, or forgives no step', () => {
       assert.ok(text.includes(from), `${name}: nothing to change`);
       return text.replace(from, () => to);
     }, workflow);
-    assert.throws(() => assertRunsAsWritten(mutated), assert.AssertionError, `${name} passed`);
+    assert.throws(() => assertAsExpected(mutated), assert.AssertionError, `${name} passed`);
   }
 });
 
+test('leaves the gate name to this workflow', () => {
+  assert.doesNotMatch(read('ci.yml'), /repack-gate/);
+});
+
 test('the gate passes only when every needed job succeeded', { skip: process.platform === 'win32' && 'the gate step is a bash script' }, () => {
-  assert.ok(gate.includes("          RESULTS: ${{ join(needs.*.result, ' ') }}"));
-  const script = gate.slice(gate.indexOf('        run: |') + 1);
-  assert.ok(gate.includes('        run: |') && script.length > 0);
-  const status = results => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script.join('\n')], { env: { PATH: process.env.PATH, RESULTS: results } }).status;
+  const lines = live(workflow);
+  const start = lines.indexOf('        run: |') + 1;
+  assert.ok(start > 0 && start < lines.length, 'the gate has no script');
+  const script = lines.slice(start).join('\n');
+  const status = results => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { env: { PATH: process.env.PATH, RESULTS: results } }).status;
   assert.equal(status('success'), 0);
   assert.equal(status('success success'), 0);
   for (const results of ['failure', 'cancelled', 'skipped', 'success failure', 'skipped success', '']) {
