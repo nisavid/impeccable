@@ -5,11 +5,15 @@ import { readZip, writeZip } from '../scripts/lib/repack-zip.mjs';
 const hello = Buffer.from('hello');
 const helloCrc = 0x3610a686;
 const deflatedHello = Buffer.from('cb48cdc9c90700', 'hex');
+// A payload whose CRC-32 equals the data-descriptor signature.
+const signatureCrc = 0x08074b50;
+const signatureCrcPayload = Buffer.from('ac0a7ad5', 'hex');
 
 // Construct ZIP records directly so invalid names and metadata reach the
-// reader unchanged. Every record uses the fixed payload "hello".
-function fixture(names, { mode = 0o100644, deflated = false, descriptor, size = hello.length, overlap = false, padding = 0 } = {}) {
-  const payload = deflated ? deflatedHello : hello;
+// reader unchanged. Every record uses the fixed payload "hello" unless a case
+// supplies its own stored payload and CRC. `host` is the creator system: 3 is
+// Unix, and 0 is a creator that records no Unix mode.
+function fixture(names, { mode = 0o100644, host = 3, deflated = false, descriptor, payload = deflated ? deflatedHello : hello, crc = helloCrc, size = deflated ? hello.length : payload.length, overlap = false, padding = 0 } = {}) {
   const locals = [];
   const entries = [];
   let offset = 0;
@@ -22,18 +26,18 @@ function fixture(names, { mode = 0o100644, deflated = false, descriptor, size = 
     local.writeUInt16LE(deflated ? 8 : 0, 8);
     local.writeUInt16LE(nameBytes.length, 26);
     if (!descriptor) {
-      local.writeUInt32LE(helloCrc, 14);
+      local.writeUInt32LE(crc, 14);
       local.writeUInt32LE(payload.length, 18);
       local.writeUInt32LE(size, 22);
     }
 
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50);
-    central.writeUInt16LE(0x314, 4);
+    central.writeUInt16LE(host * 256 + 20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(descriptor ? 8 : 0, 8);
     central.writeUInt16LE(deflated ? 8 : 0, 10);
-    central.writeUInt32LE(helloCrc, 16);
+    central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(payload.length, 20);
     central.writeUInt32LE(size, 24);
     central.writeUInt16LE(nameBytes.length, 28);
@@ -45,7 +49,7 @@ function fixture(names, { mode = 0o100644, deflated = false, descriptor, size = 
       const data = [local, nameBytes, payload];
       if (descriptor) {
         const values = Buffer.alloc(12);
-        values.writeUInt32LE(helloCrc, 0);
+        values.writeUInt32LE(crc, 0);
         values.writeUInt32LE(payload.length, 4);
         values.writeUInt32LE(size, 8);
         if (descriptor === 'signed') data.push(Buffer.from('504b0708', 'hex'));
@@ -93,12 +97,45 @@ test('rejects unsafe, colliding, duplicate and special archive paths', () => {
   assert.throws(() => readZip(fixture(['privileged'], { mode: 0o104755 })), { message: 'Unsupported privileged ZIP mode.' });
 });
 
+test('rejects directory spellings that differ only in case, on read and on write', () => {
+  const names = ['reference/Guide/a.md', 'reference/guide/b.md'];
+  const expected = { message: 'Conflicting archive directory spelling: reference/guide' };
+  assert.throws(() => readZip(fixture(names)), expected);
+  assert.throws(() => writeZip(names.map(name => ({ name, bytes: hello, mode: 0o644 }))), expected);
+  const same = ['reference/guide/a.md', 'reference/guide/b.md', 'reference/c.md'];
+  assert.deepEqual(readZip(fixture(same)).map(entry => entry.name), [...same].sort());
+});
+
+test('refuses a leading U+FEFF in a name on read and on write', () => {
+  const name = '\uFEFFNOTICE.md';
+  const expected = { message: `Unsafe archive path: ${JSON.stringify(name)}` };
+  assert.throws(() => readZip(fixture([name])), expected);
+  assert.throws(() => writeZip([{ name, bytes: hello, mode: 0o644 }]), expected);
+});
+
+test('defaults the mode only without Unix metadata and rejects an explicit 000', () => {
+  const [absent] = readZip(fixture(['safe'], { host: 0, mode: 0 }));
+  assert.equal(absent.mode, 0o644);
+  for (const mode of [0o100000, 0]) {
+    const entries = readZip(fixture(['safe'], { mode }));
+    assert.equal(entries[0].mode, 0);
+    assert.throws(() => writeZip(entries), { message: 'Unsupported output file mode or payload.' });
+  }
+});
+
 test('reads streamed deflate with or without a descriptor signature and rejects a mismatched descriptor', () => {
   for (const descriptor of ['signed', 'unsigned']) {
     const archive = fixture(['stream'], { descriptor, deflated: true });
     assert.deepEqual(readZip(archive)[0].bytes, hello);
     archive.writeUInt32LE(hello.length + 1, centralOffset(archive) - 4);
     assert.throws(() => readZip(archive), { message: 'Corrupt ZIP data descriptor.' });
+  }
+});
+
+test('reads a descriptor whose CRC equals the descriptor signature, signed or unsigned', () => {
+  for (const descriptor of ['signed', 'unsigned']) {
+    const archive = fixture(['stream', 'next'], { descriptor, payload: signatureCrcPayload, crc: signatureCrc });
+    assert.deepEqual(readZip(archive).map(entry => entry.bytes), [signatureCrcPayload, signatureCrcPayload], descriptor);
   }
 });
 
