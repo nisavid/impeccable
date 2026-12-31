@@ -20,7 +20,8 @@ const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{4
 
 // The whole workflow. Its triggers, token, runners, environment, conditions,
 // and commands all decide whether the gate means anything, so a change to any
-// live line is made here too.
+// live line is made here too. A changed line may also need the matching anchor
+// in the mutation table, in the test that refuses changes.
 const expected = [
   'name: Fork repack tests',
   'on:',
@@ -98,13 +99,19 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
   // Each mutation edits the live lines, so a comment or blank line in the
   // workflow cannot come between the two lines an edit looks for.
   const base = `${live(workflow).join('\n')}\n`;
+  const stale = 'update the anchor in the mutation table of tests/repack-ci-workflow.test.mjs';
+  const anchor = pattern => {
+    const found = base.match(pattern);
+    assert.ok(found, `no live line matches ${pattern}: ${stale}`);
+    return found;
+  };
   const suite = '      - name: Run repack tests\n';
   const gateStep = '      - name: Require every needed job to succeed\n';
-  const run = base.match(/^        run: node --test .*\n/m)[0];
-  const gateScript = base.match(/^          RESULTS: .*\n        run: \|\n/m)[0];
-  const checkout = `${base.match(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
+  const run = anchor(/^        run: node --test .*\n/m)[0];
+  const gateScript = anchor(/^          RESULTS: .*\n        run: \|\n/m)[0];
+  const checkout = `${anchor(/      - name: Checkout repository\n[\s\S]*?(?=\n      - name: )/)[0]}\n`;
   const option = '          persist-credentials: false\n';
-  const [action, commit] = base.match(/(actions\/checkout@[a-f0-9]{40}).*/);
+  const [action, commit] = anchor(/(actions\/checkout@[a-f0-9]{40}).*/);
   const mutations = {
     'if on the suite step': [[suite, `${suite}        if: false\n`]],
     'if opening a step': [[suite, '      - if: false\n        name: Run repack tests\n']],
@@ -149,7 +156,7 @@ test('refuses a change that could skip, redirect, or forgive a step', () => {
   };
   for (const [name, edits] of Object.entries(mutations)) {
     const mutated = edits.reduce((text, [from, to]) => {
-      assert.ok(text.includes(from), `${name}: nothing to change`);
+      assert.ok(text.includes(from), `${name}: nothing to change: ${stale}`);
       return text.replace(from, () => to);
     }, base);
     assert.throws(() => assertAsExpected(mutated), assert.AssertionError, `${name} passed`);
@@ -181,7 +188,8 @@ test('the gate passes only when every needed job succeeded', { skip: process.pla
   const job = gate < 0 ? [] : block(lines, gate + 1, '    ');
   // A job the gate does not need can fail while the gate passes.
   const jobs = lines.slice(lines.indexOf('jobs:') + 1).filter(line => /^  \S/.test(line)).map(line => line.trim().replace(/:$/, ''));
-  assert.ok(job.includes(`    needs: [${jobs.filter(name => name !== 'repack-gate').join(', ')}]`), 'the gate does not need every other job');
+  const needs = (job.find(line => line.startsWith('    needs: ')) ?? '').match(/\[(.*)\]/)?.[1].split(/, */) ?? [];
+  assert.deepEqual(needs.sort(), jobs.filter(name => name !== 'repack-gate').sort(), 'the gate does not need every other job');
   const run = job.indexOf('        run: |');
   const script = run < 0 ? '' : block(job, run + 1, '          ').join('\n');
   assert.ok(script, 'the gate has no script');
