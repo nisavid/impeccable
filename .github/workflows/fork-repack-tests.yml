@@ -1,0 +1,55 @@
+name: Fork repack tests
+
+# Fork-owned. The repack suites need only Node, Git, Python 3, and gh, so they
+# run on a GitHub-hosted runner with no dependency install and no engine build.
+# The test that drives a local engine binary skips.
+
+# No branch or path filter on pull_request: repack-gate reports on every one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its run; every commit on main keeps its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  repack-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Run repack tests
+        run: node --test --test-timeout=180000 tests/repack*.test.mjs
+
+  # Passes only when every job it needs succeeded. A job added above goes in `needs`.
+  repack-gate:
+    needs: [repack-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every needed job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "needed job results: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
