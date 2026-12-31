@@ -312,7 +312,11 @@ function world(t) {
     switch (pathname) {
       case '/repos/pbakaus/impeccable/releases': return Response.json(state.releases);
       case '/repos/pbakaus/impeccable/releases/101': return Response.json(row);
-      case '/repos/pbakaus/impeccable/git/ref/tags/skill-v4.8.0': return ref('tags/skill-v4.8.0', state.tagObject, 'tag');
+      case '/repos/pbakaus/impeccable/git/ref/tags/skill-v4.8.0': {
+        const response = ref('tags/skill-v4.8.0', state.tagObject, 'tag');
+        state.afterTagRead?.();
+        return response;
+      }
       case '/repos/nisavid/impeccable/git/matching-refs/tags/repack-v': return Response.json(state.forkTags);
       case '/repos/nisavid/impeccable/releases': return Response.json(state.forkReleases);
       case '/repos/nisavid/impeccable/git/ref/heads/marketplace': return ref('heads/marketplace', state.marketplace, 'commit');
@@ -339,13 +343,20 @@ function world(t) {
     state.marketplace = commitId;
     state.upstream = { ...input.pin, tagObject, commit };
   };
+  // Replaces the upstream tag with a new tag object at the same commit.
+  const recreateTag = () => {
+    git('tag', '--annotate', '--force', '--message=recreated', 'skill-v4.8.0');
+    state.tagObject = git('rev-parse', 'skill-v4.8.0');
+    assert.notEqual(state.tagObject, tagObject);
+    assert.equal(git('rev-parse', 'skill-v4.8.0^{commit}'), commit);
+  };
   let runs = 0;
   const run = (options = {}) => {
     const directory = path.join(root, `run-${++runs}`);
     mkdirSync(directory);
     return refresh({ transport: githubTransport({ token: 'fixture-token', fetchImpl }), directory, enrollment, procedureRevision: 'c'.repeat(40), upstreamRemote: pathToFileURL(path.join(root, 'upstream')).href, ...options });
   };
-  return { state, requests, row, acceptance, enroll, publish, run };
+  return { state, requests, row, acceptance, enroll, publish, recreateTag, run };
 }
 
 test('builds a reproducible candidate for an enrolled release and records what it used', async t => {
@@ -422,6 +433,20 @@ test('fails when the policy, the release, or the download route differs from the
   assert.match((await w.run()).error, /Unsupported asset redirect/);
   w.state.tagObject = 'a'.repeat(40);
   assert.match((await w.run()).error, /upstream release differs/);
+});
+
+test('fails when the tag is recreated at the same commit after the first read of it', async t => {
+  const w = world(t);
+  w.enroll();
+  w.state.afterTagRead = () => {
+    w.state.afterTagRead = null;
+    w.recreateTag();
+  };
+  const record = await w.run();
+  assert.equal(record.outcome, 'failed');
+  assert.match(record.error, /upstream tag differs from the accepted one/);
+  assert.equal(record.selected.tagObject, w.acceptance.upstream.tagObject);
+  assert.equal(record.candidate, undefined);
 });
 
 test('stops at the request limit and on a failed listing', async t => {

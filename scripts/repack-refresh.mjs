@@ -154,6 +154,8 @@ export async function refresh({ transport, directory, enrollment, procedureRevis
 
     const inputs = path.join(directory, 'inputs');
     const pin = await acquireInputs({ request, selected, policy: JSON.parse(policyBytes), directory: inputs, upstreamRemote });
+    // The tag can change between the read above and the fetch.
+    if (pin.tagObject !== acceptance.upstream.tagObject) throw new Error('The upstream tag differs from the accepted one.');
     if (pin.commit !== acceptance.upstream.commit) throw new Error('The upstream commit differs from the accepted one.');
     record.selected.commit = pin.commit;
     record.selected.assets = pin.assets;
