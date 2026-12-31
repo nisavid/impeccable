@@ -2,13 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubTransport } from '../scripts/lib/repack-acquisition.mjs';
 import { dispatchFirstRelease } from '../scripts/lib/repack-first-release-dispatch.mjs';
+import { commitSnapshot } from '../scripts/lib/repack-git-commit.mjs';
 import { githubAdapter } from '../scripts/lib/repack-github.mjs';
+import { buildCandidate } from '../scripts/lib/repack-package.mjs';
 import { refresh } from '../scripts/repack-refresh.mjs';
+import { fixture as releaseFixture } from './lib/repack-fixture.mjs';
 import { ghRequest } from './lib/gh-request.mjs';
 
 const REF = 'refs/heads/marketplace';
@@ -75,7 +78,7 @@ test('a branch cannot move to the next root snapshot, and fast-forwards to a com
 // it and then fails, `created` replaces fields of the commit it is asked to
 // create, `commits` replaces fields of a commit it reads, `trees` answers a
 // tree read with another tree's entries, `truncated` marks one tree's read as
-// truncated, and `race` and `overtake` move the
+// truncated, `blobs` replaces fields of a blob it reads, and `race` and `overtake` move the
 // branch just before and just after the ref update.
 const fakeGh = dir => `#!${process.execPath}
 const fs=require('fs'), path=require('path'), {spawnSync}=require('child_process');
@@ -103,7 +106,7 @@ else if(at.startsWith('git/refs/')&&method==='PATCH') { const name='refs/'+rest(
   const head=git(['rev-parse','--verify','-q',name]); if(!head.ok) fail(422,'Reference does not exist'); if(fields.force!==true&&!git(['merge-base','--is-ancestor',head.text,fields.sha]).ok) fail(422,'Update is not a fast forward');
   git(['update-ref',name,fields.sha]); if(fault.overtake) git(['update-ref',name,fault.overtake]); if(fault.lose) process.exit(1); out({ref:name,object:{type:'commit',sha:fields.sha}}); }
 else if(at.startsWith('git/trees/')&&method==='GET') { const id=rest('git/trees/'), r=git(['ls-tree',fault.trees?.[id]??id]); if(!r.ok) fail(404,'Not Found'); out({truncated:fault.truncated===id,tree:r.text.split('\\n').map(line=>{const [meta,name]=line.split('\\t'),[,kind,sha]=meta.split(' ');return {path:name,type:kind,sha};})}); }
-else if(at.startsWith('git/blobs/')&&method==='GET') { const id=rest('git/blobs/'), r=git(['cat-file','blob',id]); if(!r.ok) fail(404,'Not Found'); out({sha:id,encoding:'base64',content:r.raw.toString('base64').replace(/.{60}/g,'$&\\n')}); }
+else if(at.startsWith('git/blobs/')&&method==='GET') { const id=rest('git/blobs/'), r=git(['cat-file','blob',id]); if(!r.ok) fail(404,'Not Found'); out({sha:id,encoding:'base64',content:r.raw.toString('base64').replace(/.{60}/g,'$&\\n'),...fault.blobs?.[id]}); }
 else if(at.startsWith('rules/branches/marketplace?')) paged(state.rules.map(type=>({type,ruleset_id:1})));
 else if(at.startsWith('releases?')) paged(state.releases);
 else if(at.startsWith('releases/123/assets?')) paged([{id:456,name:'asset.zip',size:${bytes.length}}]);
@@ -145,7 +148,7 @@ function fork({ held = '4.10.0', next = '4.10.1+from.4.10.0', current: holds = {
   const isProvider = ({ args }) => reads.includes(args[0] === 'auth' ? 'auth' : args[1]);
   const writes = () => calls().filter(call => !isProvider(call) && ghRequest(call.args).method !== 'GET');
   const refUpdates = () => writes().filter(({ args }) => args[1].includes('/git/refs'));
-  return { dir, git, hostedGit, gh, state, save, current, target, request, requestFor, qualified, boundary, run, calls, writes, refUpdates, isProvider, upload,
+  return { dir, git, hostedGit, gh, adapter, state, save, current, target, request, requestFor, qualified, boundary, run, calls, writes, refUpdates, isProvider, upload,
     snapshot: (version, options) => snapshot(git, local, version, options),
     commit: (tree, parents) => commitObject(git, hosted, tree, parents, 'other'),
     // Another root commit with the target's tree, in the local objects that the
@@ -207,6 +210,27 @@ test('every precondition read comes before the first write, and the branch moves
   } finally { f.remove(); }
 });
 
+test('the candidate read parses the commit that the snapshot writer writes', async () => {
+  const f = fork();
+  try {
+    const { files } = buildCandidate(releaseFixture()).claude;
+    const version = JSON.parse(files.find(file => file.name === '.claude-plugin/marketplace.json').bytes).plugins[0].version;
+    const author = { name: 'Snapshot Author', email: 'author@example.invalid', date: '1700000000 -0330' };
+    const committer = { name: 'Snapshot Committer', email: 'committer@example.invalid', date: '1700000100 +0000' };
+    const message = `Claude marketplace snapshot ${version}\n`;
+    const repository = join(f.dir, 'written.git'), hooksDirectory = join(f.dir, 'hooks');
+    mkdirSync(hooksDirectory);
+    const { commit, tree } = commitSnapshot({ git: '/usr/bin/git', repository, hooksDirectory, objectFormat: 'sha1', ref: 'refs/heads/snapshot', createRepository: true, files, author, committer, message });
+    const read = (...args) => f.git([`--git-dir=${repository}`, ...args]);
+    const request = { ...f.request, tag: `repack-v${version}`, commit, target: commit, objectDirectory: join(repository, 'objects'), expectedObjects: read('rev-list', '--objects', '--no-object-names', commit).split('\n'), catalogBlob: read('rev-parse', `${commit}:.claude-plugin/marketplace.json`), pluginTree: read('rev-parse', `${commit}:plugins/impeccable`) };
+    assert.deepEqual(await f.adapter({ request }).readMarketplaceCandidate(commit), {
+      tree, message,
+      author: { name: author.name, email: author.email, date: '2023-11-14T18:43:20-03:30' },
+      committer: { name: committer.name, email: committer.email, date: '2023-11-14T22:15:00Z' },
+    });
+  } finally { f.remove(); }
+});
+
 test('a refused advance sends no ref update and leaves the branch where it was', async () => {
   const expired = after => { let checks = 0; return () => { if (++checks > after) throw Error('observation evidence expired'); }; };
   const otherTree = f => f.commit(f.current.tree, []);
@@ -224,6 +248,7 @@ test('a refused advance sends no ref update and leaves the branch where it was',
     ['held release is a draft', { arrange: f => { f.state.releases[0].draft = true; f.save(); } }, 'marketplace head has no published release'],
     ['held release is absent', { arrange: f => { f.state.releases.shift(); f.save(); } }, 'marketplace head has no published release'],
     ['held release has another title', { arrange: f => { f.state.releases[0].name = 'repack-v4.10.0'; f.save(); } }, 'marketplace head has no published release'],
+    ['held release is a prerelease', { arrange: f => { f.state.releases[0].prerelease = true; f.save(); } }, 'marketplace head has no published release'],
     ['held release is listed twice', { arrange: f => { f.state.releases.push(releaseRow(101, '4.10.0')); f.save(); } }, 'ambiguous release tag'],
     ['head is another commit', { arrange: f => f.setHead(otherTree(f)) }, 'marketplace conflict'],
     ['head is the bare snapshot', { arrange: f => f.setHead(f.target.commit) }, 'marketplace conflict'],
@@ -232,6 +257,7 @@ test('a refused advance sends no ref update and leaves the branch where it was',
     ['branch is absent', { arrange: f => f.setHead(null) }, 'marketplace conflict'],
     ['hosted snapshot has another tree', { arrange: f => f.fault({ commits: { [f.target.commit]: { tree: { sha: f.current.tree } } } }) }, 'hosted snapshot tree differs from the qualified snapshot'],
     ['held commit reads back as another commit', { arrange: f => f.fault({ commits: { [f.current.commit]: { sha: f.target.commit } } }) }, 'invalid commit readback'],
+    ['held catalog reads back as another blob', { arrange: f => f.fault({ blobs: { [f.current.catalogBlob]: { sha: f.target.catalogBlob } } }) }, 'invalid catalog readback'],
     ['held tree read is truncated', { arrange: f => f.fault({ truncated: f.current.tree }) }, 'marketplace tree incomplete'],
     ['no branch rules', { arrange: f => { f.state.rules = []; f.save(); } }, 'marketplace branch rules missing'],
     ['no rule against deletion', { arrange: f => { f.state.rules = ['non_fast_forward', 'pull_request']; f.save(); } }, 'marketplace branch rules missing'],

@@ -311,8 +311,8 @@ function world(t) {
     if (asset) return new Response(null, { status: 302, headers: { location: `${state.assetHost}/${asset[1]}?sig=temporary` } });
     const forkCommit = /^\/repos\/nisavid\/impeccable\/git\/commits\/(.+)$/.exec(pathname)?.[1];
     if (forkCommit) {
-      const tree = state.forkCommits.get(forkCommit)?.tree;
-      return tree ? Response.json({ sha: forkCommit, tree: { sha: tree } }) : Response.json({}, { status: 404 });
+      const { tree, sha = forkCommit } = state.forkCommits.get(forkCommit) ?? {};
+      return tree ? Response.json({ sha, tree: { sha: tree } }) : Response.json({}, { status: 404 });
     }
     switch (pathname) {
       case '/repos/pbakaus/impeccable/releases': return Response.json(state.releases);
@@ -474,6 +474,7 @@ test('fails when marketplace differs from the published release that its record 
   await rejects({ record: null }, /HTTP 404 for the last release record/);
   await rejects({ tree: null }, /HTTP 404: .*\/git\/commits\//);
   await rejects({ tree: 'main' }, /Invalid commit readback/);
+  await rejects({ sha: 'a'.repeat(40) }, /Invalid commit readback/);
 });
 
 test('takes the version from the release record when two releases share a tree', async t => {
