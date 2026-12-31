@@ -19,6 +19,8 @@ All pre-write checks fail closed with nothing written. The route runs the create
 - Hosted commit `target` has tree `T`.
 - Active branch rules on `refs/heads/marketplace` include `deletion` and `non_fast_forward`.
 
+The route verifies no ownership list, because it removes nothing. An unexpected commit is caught by comparing the branch with the recorded `previous`, which the operator takes from the release records and never from the branch. The tree check on `previous` shows only that its files are a published release's, not who made the commit.
+
 The route makes two hosted writes, both through `gh api` inside the adapter's `mutate` wrapper: `POST git/commits` to create the advance commit with tree `T`, parents `[previous]`, and the snapshot's metadata, and `PATCH git/refs/heads/marketplace` to move the branch to the returned commit ID `A` with `force` sent explicitly as the JSON boolean `false`. Before each write, the route confirms the boundary and verifies the qualified published release and asset. Inside `mutate`, the adapter runs the executable check and `verifyTagProvider` before and after the write, and runs the evidence-freshness check just before it.
 
 Readbacks are reads outside `mutate`, not writes. Between the two writes, the route reads commit `A` back and stops unless its tree is `T` and its parents are exactly `[previous]`, binding on tree and parent rather than comparing `A` with a locally computed commit ID. After the branch moves, three things are checked:

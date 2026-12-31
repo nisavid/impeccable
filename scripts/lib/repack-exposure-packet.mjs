@@ -32,7 +32,7 @@ export function validateExposurePacket(packet, scope, candidate, readEvidence = 
   return packet.sources.flatMap(source => source.rows);
 }
 
-// The confirmation names the one first-release act it was issued for.
+// The confirmation names the one release act it was issued for.
 export function validateCustody(custody, scope, packet, pins, candidate, operation, now = Date.now()) {
   const cutoff = utc(scope?.cutoff, now), confirmed = utc(custody?.confirmedAt, now);
   const observations = Array.isArray(packet?.sources) ? packet.sources.map(source => utc(source?.observedAt, now)) : [];

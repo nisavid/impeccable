@@ -276,10 +276,16 @@ release isn't on `marketplace`). Later runs hold until it is reconciled:
      [engine statement](../repack-procedure.md#reserve-one-version) to it and
      read it back. Qualify the draft. Then publish it. Each hosted write needs
      its own approval. The reason then becomes `marketplace-behind`.
-   - `marketplace-behind`: run the `marketplace` command, with its own approval
-     and with `previous` set to the commit that `marketplace` names now. If an
-     earlier attempt was interrupted, settle it first, as the publication
-     commands describe. Don't push to the branch by hand.
+   - `marketplace-behind`: run the `marketplace` command, with its own
+     approval. Set `previous` to the `head` kept with the records of the last
+     completed `marketplace` act, never to what the branch names now. For the
+     first advance, it is the commit that the first release put on the branch,
+     `2272c9838425c9e4fce9a763573a1d9294e4d4e0`: the branch `marketplace` and
+     the tag `repack-v4.10.0` both name it, so verify that with the reads in
+     step 2. If the branch names any other commit, or the record is missing,
+     stop and ask the owner. The one exception is the settled recovery that the
+     publication commands describe. If an earlier attempt was interrupted,
+     settle it first, as they describe. Don't push to the branch by hand.
 5. Once `marketplace` holds the release, enable the workflow and start a run.
    Confirm that `lastPublication.version` in its record is the recovered version
    and that `reason` is neither `release-unpublished` nor `marketplace-behind`.

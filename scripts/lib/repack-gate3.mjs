@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { releaseTitle } from './repack-release-identity.mjs';
 import { compareReservedVersions } from './repack-version.mjs';
-// Offline state-machine prototype. The adapter must hold an independently
-// verified exclusive release boundary throughout this call. No production
-// adapter is provided; this module alone cannot establish that boundary.
+// The state machine for a release's hosted acts: tag, draft, publish and
+// marketplace. `githubAdapter` in repack-github.mjs is its GitHub adapter. The
+// operator must hold an independently established exclusive release boundary
+// throughout each call; neither module can establish that boundary.
 export async function createReleaseTag(adapter, request) {
   if (!request?.candidate || !/^repack-v[0-9A-Za-z.+-]+$/.test(request.tag) || !/^[a-f0-9]{40}$/.test(request.commit)) throw Error('invalid request');
   const check = async () => { const state = await adapter.verifyBoundary(request); if (state?.custody !== 'held' || state?.inventory !== 'complete' || state?.candidate !== request.candidate) throw Error('release boundary unavailable'); return state; };
