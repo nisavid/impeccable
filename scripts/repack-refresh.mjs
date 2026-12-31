@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireInputs, FORK_API, getJson, githubTransport, metadataOptions, readRef, UPSTREAM_API } from './lib/repack-acquisition.mjs';
+import { acquireInputs, FORK_API, getJson, githubTransport, metadataOptions, readCommitTree, readRef, UPSTREAM_API } from './lib/repack-acquisition.mjs';
 import { collectUpstreamReleases } from './lib/repack-release-collection.mjs';
 import { requireExposureInventory, selectRelease } from './lib/repack-version.mjs';
 
@@ -38,7 +38,10 @@ async function listAll(request, url) {
 }
 
 // Reads what this fork has published. The last qualified publication is the
-// published release whose tag commit is the `marketplace` commit.
+// published release that `marketplace` serves. An advance gives the branch a new
+// commit with the tagged snapshot's tree, so the two are matched by tree, not by
+// commit. The release record in that tree names the version, so if two tags
+// share a tree, only the tag of that version matches.
 // `unfinished` names a publication that stopped partway.
 async function readPublication(request) {
   const tags = new Map((await listAll(request, `${FORK_API}/git/matching-refs/tags/repack-v`)).map(row => {
@@ -53,15 +56,17 @@ async function readPublication(request) {
   const versions = [...tags.keys()].sort(byVersion).map(tagVersion);
   published.sort((a, b) => byVersion(a.tag_name, b.tag_name));
   const marketplace = await readRef(request, FORK_API, 'heads/marketplace');
-  const qualified = marketplace && published.find(row => tags.get(row.tag_name) === marketplace.sha);
-  if (marketplace && !qualified) throw new Error('marketplace holds no published repack release; reconcile it first.');
-  if (!qualified) return { versions, last: null, unfinished: published.length ? 'marketplace-behind' : versions.length ? 'release-unpublished' : null };
-  const commit = marketplace.sha;
-  const response = await request(`${FORK_API}/contents/${RELEASE_RECORD}?ref=${commit}`, { ...metadataOptions, headers: { ...metadataOptions.headers, accept: 'application/vnd.github.raw+json' } });
+  if (!marketplace) return { versions, last: null, unfinished: published.length ? 'marketplace-behind' : versions.length ? 'release-unpublished' : null };
+  const response = await request(`${FORK_API}/contents/${RELEASE_RECORD}?ref=${marketplace.sha}`, { ...metadataOptions, headers: { ...metadataOptions.headers, accept: 'application/vnd.github.raw+json' } });
   if (response.status !== 200) throw new Error(`GitHub returned HTTP ${response.status} for the last release record.`);
-  const { upstream } = await response.json();
+  const { allocation, upstream } = await response.json();
+  const qualified = published.find(row => tagVersion(row.tag_name) === allocation?.version);
+  const commit = qualified && tags.get(qualified.tag_name);
+  if (!qualified || await readCommitTree(request, FORK_API, commit) !== await readCommitTree(request, FORK_API, marketplace.sha)) {
+    throw new Error('marketplace holds no published repack release; reconcile it first.');
+  }
   if (upstream?.repository !== 'pbakaus/impeccable' || !Array.isArray(upstream.assets)) throw new Error('Invalid last release record.');
-  const last = { version: tagVersion(qualified.tag_name), releaseId: qualified.id, commit, publishedAt: qualified.published_at, upstream };
+  const last = { version: tagVersion(qualified.tag_name), releaseId: qualified.id, commit, marketplaceCommit: marketplace.sha, publishedAt: qualified.published_at, upstream };
   const newestPublished = tagVersion(published[0].tag_name);
   const unfinished = compareVersions(versions[0], newestPublished) > 0 ? 'release-unpublished'
     : newestPublished !== last.version ? 'marketplace-behind' : null;
@@ -130,7 +135,7 @@ export async function refresh({ transport, directory, enrollment, procedureRevis
     record.selected = { releaseId: selected.id, tag, tagObject: ref.sha, releasesListed: listing.releases.length, pages: pages.length };
 
     const { versions, last, unfinished } = await readPublication(request);
-    record.lastPublication = last && { version: last.version, releaseId: last.releaseId, commit: last.commit, publishedAt: last.publishedAt, upstreamTag: last.upstream.tag };
+    record.lastPublication = last && { version: last.version, releaseId: last.releaseId, commit: last.commit, marketplaceCommit: last.marketplaceCommit, publishedAt: last.publishedAt, upstreamTag: last.upstream.tag };
     if (unfinished) return hold(unfinished);
     if (last) {
       const order = compareVersions(version, last.upstream.version);

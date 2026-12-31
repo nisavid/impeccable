@@ -299,16 +299,21 @@ function world(t) {
   const row = { id: 101, tag_name: 'skill-v4.8.0', draft: false, prerelease: false, assets: input.pin.assets.map(({ id, name, size }) => ({ id, name, size })) };
   const state = {
     releases: [row], tagObject, assetHost: 'https://release-assets.githubusercontent.com',
-    forkTags: [], forkReleases: [], marketplace: null, upstream: null,
+    forkTags: [], forkReleases: [], marketplace: null, forkCommits: new Map(),
   };
   const requests = [];
   async function fetchImpl(url, options) {
     requests.push({ url, authorization: options.headers.authorization });
-    const { origin, pathname } = new URL(url);
+    const { origin, pathname, searchParams } = new URL(url);
     if (origin !== 'https://api.github.com') return new Response(pathname === '/1' ? input.universal : input.signature);
     const ref = (name, sha, type) => sha ? Response.json({ ref: `refs/${name}`, object: { sha, type } }) : Response.json({}, { status: 404 });
     const asset = /^\/repos\/pbakaus\/impeccable\/releases\/assets\/(\d)$/.exec(pathname);
     if (asset) return new Response(null, { status: 302, headers: { location: `${state.assetHost}/${asset[1]}?sig=temporary` } });
+    const forkCommit = /^\/repos\/nisavid\/impeccable\/git\/commits\/(.+)$/.exec(pathname)?.[1];
+    if (forkCommit) {
+      const tree = state.forkCommits.get(forkCommit)?.tree;
+      return tree ? Response.json({ sha: forkCommit, tree: { sha: tree } }) : Response.json({}, { status: 404 });
+    }
     switch (pathname) {
       case '/repos/pbakaus/impeccable/releases': return Response.json(state.releases);
       case '/repos/pbakaus/impeccable/releases/101': return Response.json(row);
@@ -320,7 +325,10 @@ function world(t) {
       case '/repos/nisavid/impeccable/git/matching-refs/tags/repack-v': return Response.json(state.forkTags);
       case '/repos/nisavid/impeccable/releases': return Response.json(state.forkReleases);
       case '/repos/nisavid/impeccable/git/ref/heads/marketplace': return ref('heads/marketplace', state.marketplace, 'commit');
-      case '/repos/nisavid/impeccable/contents/plugins/impeccable/RELEASE.json': return Response.json({ upstream: state.upstream });
+      case '/repos/nisavid/impeccable/contents/plugins/impeccable/RELEASE.json': {
+        const record = state.forkCommits.get(searchParams.get('ref'))?.record;
+        return record ? Response.json(record) : Response.json({}, { status: 404 });
+      }
     }
     throw new Error(`Unexpected request: ${url}`);
   }
@@ -340,8 +348,14 @@ function world(t) {
   const publish = (version, id, commitId) => {
     state.forkTags.push({ ref: `refs/tags/repack-v${version}`, object: { sha: commitId, type: 'commit' } });
     state.forkReleases.push({ id, tag_name: `repack-v${version}`, draft: false, prerelease: false, published_at: '2026-12-11T00:00:00Z' });
+    state.forkCommits.set(commitId, { tree: sha256(commitId).slice(0, 40), record: { allocation: { version }, upstream: { ...input.pin, tagObject, commit } } });
     state.marketplace = commitId;
-    state.upstream = { ...input.pin, tagObject, commit };
+  };
+  // Moves marketplace as an advance does: to a new commit with the tree of the
+  // tagged snapshot.
+  const advance = (snapshot, commitId) => {
+    state.forkCommits.set(commitId, { ...state.forkCommits.get(snapshot) });
+    state.marketplace = commitId;
   };
   // Replaces the upstream tag with a new tag object at the same commit.
   const recreateTag = () => {
@@ -356,7 +370,7 @@ function world(t) {
     mkdirSync(directory);
     return refresh({ transport: githubTransport({ token: 'fixture-token', fetchImpl }), directory, enrollment, procedureRevision: 'c'.repeat(40), upstreamRemote: pathToFileURL(path.join(root, 'upstream')).href, ...options });
   };
-  return { state, requests, row, acceptance, enroll, publish, recreateTag, run };
+  return { state, requests, row, acceptance, enroll, publish, advance, recreateTag, run };
 }
 
 test('builds a reproducible candidate for an enrolled release and records what it used', async t => {
@@ -389,7 +403,7 @@ test('reports no change only while upstream still serves what was published', as
   w.publish('4.8.0', 7, 'd'.repeat(40));
   const record = await w.run();
   assert.equal(record.outcome, 'no-change', record.error);
-  assert.deepEqual(record.lastPublication, { version: '4.8.0', releaseId: 7, commit: 'd'.repeat(40), publishedAt: '2026-12-11T00:00:00Z', upstreamTag: 'skill-v4.8.0' });
+  assert.deepEqual(record.lastPublication, { version: '4.8.0', releaseId: 7, commit: 'd'.repeat(40), marketplaceCommit: 'd'.repeat(40), publishedAt: '2026-12-11T00:00:00Z', upstreamTag: 'skill-v4.8.0' });
 
   w.row.assets[0].size++;
   const changed = await w.run();
@@ -418,8 +432,70 @@ test('holds while an earlier publication is unfinished and names the one marketp
   const unpublished = await w.run();
   assert.deepEqual([unpublished.reason, unpublished.lastPublication.version], ['release-unpublished', '4.8.0']);
 
-  w.state.marketplace = 'f'.repeat(40);
+  // The tag whose release is not published holds these files.
+  w.state.marketplace = 'e'.repeat(40);
   assert.match((await w.run()).error, /marketplace holds no published repack release/);
+});
+
+test('finds the release that an advanced marketplace serves by its tree', async t => {
+  const w = world(t);
+  w.publish('4.8.0', 7, 'd'.repeat(40));
+  w.publish('4.8.1+from.4.8.0', 8, 'e'.repeat(40));
+  w.advance('e'.repeat(40), 'f'.repeat(40));
+  const record = await w.run();
+  assert.equal(record.outcome, 'no-change', record.error);
+  assert.deepEqual(record.lastPublication, {
+    version: '4.8.1+from.4.8.0', releaseId: 8, commit: 'e'.repeat(40), marketplaceCommit: 'f'.repeat(40),
+    publishedAt: '2026-12-11T00:00:00Z', upstreamTag: 'skill-v4.8.0',
+  });
+
+  // The next release is out, and the branch still holds the advance before it.
+  w.publish('4.8.2+from.4.8.0', 9, 'a'.repeat(40));
+  w.state.marketplace = 'f'.repeat(40);
+  const behind = await w.run();
+  assert.deepEqual([behind.reason, behind.lastPublication.version], ['marketplace-behind', '4.8.1+from.4.8.0']);
+});
+
+test('fails when marketplace differs from the published release that its record names', async t => {
+  const w = world(t);
+  w.publish('4.8.0', 7, 'd'.repeat(40));
+  w.advance('d'.repeat(40), 'f'.repeat(40));
+  const head = w.state.forkCommits.get('f'.repeat(40));
+  const rejects = async (change, error) => {
+    w.state.forkCommits.set('f'.repeat(40), { ...head, ...change });
+    const record = await w.run();
+    assert.deepEqual([record.outcome, record.lastPublication], ['failed', undefined]);
+    assert.match(record.error, error);
+  };
+  const unmatched = /marketplace holds no published repack release/;
+  await rejects({ tree: '0'.repeat(40) }, unmatched);
+  await rejects({ record: { ...head.record, allocation: { version: '4.8.9+from.4.8.0' } } }, unmatched);
+  await rejects({ record: { upstream: head.record.upstream } }, unmatched);
+  await rejects({ record: null }, /HTTP 404 for the last release record/);
+  await rejects({ tree: null }, /HTTP 404: .*\/git\/commits\//);
+  await rejects({ tree: 'main' }, /Invalid commit readback/);
+});
+
+test('takes the version from the release record when two releases share a tree', async t => {
+  const w = world(t);
+  w.publish('4.8.0', 7, 'd'.repeat(40));
+  w.publish('4.8.1+from.4.8.0', 8, 'e'.repeat(40));
+  const [older, newer] = ['d', 'e'].map(id => w.state.forkCommits.get(id.repeat(40)));
+
+  // The newer tag holds the older release's files: the newer version is not
+  // served, so the run holds instead of reporting it as published.
+  w.state.forkCommits.set('e'.repeat(40), older);
+  w.advance('d'.repeat(40), 'f'.repeat(40));
+  const mislabeled = await w.run();
+  assert.deepEqual([mislabeled.reason, mislabeled.lastPublication.version, mislabeled.lastPublication.commit], ['marketplace-behind', '4.8.0', 'd'.repeat(40)]);
+
+  // The older tag holds the newer release's files: the newer one is served.
+  w.state.forkCommits.set('d'.repeat(40), newer);
+  w.state.forkCommits.set('e'.repeat(40), newer);
+  w.advance('e'.repeat(40), 'f'.repeat(40));
+  const served = await w.run();
+  assert.equal(served.outcome, 'no-change', served.error);
+  assert.deepEqual([served.lastPublication.version, served.lastPublication.commit], ['4.8.1+from.4.8.0', 'e'.repeat(40)]);
 });
 
 test('fails when the policy, the release, or the download route differs from the accepted one', async t => {
