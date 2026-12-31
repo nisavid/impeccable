@@ -251,6 +251,6 @@ A failed step prints no receipt. What it leaves, and what to do next, depends on
 
 - **Before the branch is written, in an existing store:** at most unreferenced objects remain. Rerun the same request.
 - **Before the branch is written, in a store the step created:** that store also remains. Set it aside and rerun the request against a new, absent path. Do not resume the leftover store with `createRepository: false`, because that skips the new-store checks.
-- **After the branch is written:** the branch remains. Never pin or expose it on its own. Rerun the request against a new, absent path, and use the leftover branch only if its commit and tree IDs equal the rerun's.
+- **After the branch is written:** the branch remains. Never pin or expose it on its own. Rerun the request with `createRepository: true` against a new, absent path, and use the leftover branch only if its commit and tree IDs equal the rerun's.
 
 Run `node --test tests/repack.test.mjs tests/repack-archive.test.mjs tests/repack-package.test.mjs tests/repack-claude.test.mjs tests/repack-git-commit.test.mjs tests/repack-check.test.mjs` after changing the allocator, builder, ZIP reader, commit step, or this procedure. The commit tests create stores only in temporary directories outside any repository and remove them. The ZIP fixtures use fixed stored and deflated payloads and construct archive records independently of the repacker. These tests establish offline behavior; they do not supply release, consumer, synchronization, or scheduled-run evidence.
