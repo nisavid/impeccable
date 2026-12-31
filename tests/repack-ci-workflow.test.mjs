@@ -186,12 +186,14 @@ test('the gate passes only when every needed job succeeded', { skip: process.pla
   const lines = live(workflow);
   const key = line => line.replace(/\s+#.*$/, '');
   const gate = lines.findIndex(line => key(line) === '  repack-gate:');
-  const job = gate < 0 ? [] : block(lines, gate + 1, '    ');
+  assert.ok(gate >= 0, 'no job key "  repack-gate:" was found');
+  const job = block(lines, gate + 1, '    ');
   // A job the gate does not need can fail while the gate passes.
   const jobs = lines.slice(lines.indexOf('jobs:') + 1).filter(line => /^  \S/.test(line)).map(line => key(line).trim().replace(/:$/, ''));
   const needs = job.find(line => line.startsWith('    needs:'))?.match(/^    needs: +\[(.*)\]/)?.[1];
   assert.ok(needs !== undefined, "write the gate's needs on one line: needs: [a, b]");
-  assert.deepEqual(needs.split(',').map(name => name.trim()).sort(), jobs.filter(name => name !== 'repack-gate').sort(), 'the gate does not need every other job');
+  assert.deepEqual(needs.split(',').map(name => name.trim()).sort(), jobs.filter(name => name !== 'repack-gate').sort(), "the gate's needs and the other jobs differ");
+  assert.deepEqual(job.filter(line => /^ {6}(?:- |  )run:/.test(line)), ['        run: |'], 'this test reads one gate script, written as "        run: |": update it for another form or a second script');
   const run = job.indexOf('        run: |');
   const script = run < 0 ? '' : block(job, run + 1, '          ').join('\n');
   assert.ok(script, 'the gate has no script');
