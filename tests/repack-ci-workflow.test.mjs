@@ -16,7 +16,7 @@ const workflow = read('fork-repack-tests.yml').replace(/\r\n/g, '\n');
 const live = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim() && (!line.trim().startsWith('#') || line.includes('${{')));
 
 // A pattern stands for a pinned action, which Dependabot moves.
-const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40}(?: #.*)?$`);
+const pinned = action => new RegExp(`^        uses: actions/${action}@[a-f0-9]{40}(?: +#.*)?$`);
 
 // The whole workflow. Its triggers, token, runners, environment, conditions,
 // and commands all decide whether the gate means anything, so a change to any
@@ -79,7 +79,7 @@ function assertAsExpected(text) {
 test('is the expected workflow, with LF or CRLF endings, script comments, or any action pin', () => {
   assertAsExpected(workflow);
   assertAsExpected(workflow.replaceAll('\n', '\r\n'));
-  for (const tail of [' # v99.0.0', ' # v8', '']) {
+  for (const tail of [' # v99.0.0', ' # v8', '  # v8', '']) {
     const bumped = workflow.replace(/(actions\/[a-z-]+)@[a-f0-9]{40}.*/g, `$1@${'0'.repeat(40)}${tail}`);
     assert.notEqual(bumped, workflow);
     assertAsExpected(bumped);
@@ -125,6 +125,7 @@ function assertRefusesMutations(accepted) {
     'if hidden behind a NEL': [[gateStep, `${gateStep}        # x\u0085        if: false\n`]],
     'if hidden behind a line separator': [[gateStep, `${gateStep}        # x\u2028        if: false\n`]],
     'NUL in a comment': [[gateStep, `${gateStep}        # x\u0000\n`]],
+    'ESC in a comment': [[gateStep, `${gateStep}        # x\u001b\n`]],
     'expression in a script comment': [['        run: |\n', '        run: |\n          # ${{ github.head_ref }}\n']],
     'suite command commented out': [['        run: node --test', '        # run: node --test']],
     'checkout deleted': [[checkout, '']],
@@ -138,6 +139,8 @@ function assertRefusesMutations(accepted) {
     'commit cut to 39 digits': [[commit, commit.slice(0, -1)]],
     'forty characters that are not a commit': [[commit, `actions/checkout@${'v'.repeat(40)}`]],
     'text after the commit that is not a comment': [[action, `${commit} v7`]],
+    'text glued to the commit': [[action, `${commit}#v7`]],
+    'commit grown to 41 digits': [[commit, `${commit}0`]],
     'action line indented further': [[`        uses: ${action}`, `          uses: ${action}`]],
     'continue-on-error after the gate script': [['          done\n', '          done\n        continue-on-error: true\n']],
   };
