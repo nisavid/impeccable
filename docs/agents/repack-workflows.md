@@ -264,7 +264,7 @@ release isn't on `marketplace`). Later runs hold until it is reconciled:
 
    - `release-unpublished`: do what is still missing, in this order, as the
      publication commands describe. Finish the draft. Add the
-     [engine statement](../repack-procedure.md#reserve-one-version) to it and
+     [required release text](../repack-procedure.md#reserve-one-version) to it and
      read it back. Qualify the draft. Then publish it. Each hosted write needs
      its own approval. The reason then becomes `marketplace-behind`.
    - `marketplace-behind`: wait for
