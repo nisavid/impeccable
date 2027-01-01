@@ -14,32 +14,31 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-import { parseArgs } from './lib/cli-args.mjs';
+import { parseArgs } from 'node:util';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const prRoot = resolve(__dirname, '..');
 const defaultBundle = join(prRoot, 'dist', 'universal.zip');
 const defaultProviders = ['direct', 'claude', 'codex', 'cursor'];
 
-const args = parseArgs(process.argv.slice(2));
-if (args.help || args.h || !args.repo) {
-  const usage = [
-    'Usage: bun run smoke:hooks -- --repo <target-repo> [--bundle dist/universal.zip] [--providers direct,claude,codex,cursor]',
-    '',
-    'The target repo must be explicit so this local smoke does not depend on one contributor machine path.',
-  ].join('\n');
-  if (args.help || args.h) {
-    console.log(usage);
-    process.exit(0);
-  }
-  console.error(usage);
-  process.exit(1);
+const usage = [
+  'Usage: bun run smoke:hooks -- --repo <target-repo> [--bundle dist/universal.zip] [--providers direct,claude,codex,cursor]',
+  '',
+  'The target repo must be explicit so this local smoke does not depend on one contributor machine path.',
+  'Use a disposable clone of a repo you trust: its Impeccable install is replaced, its provider settings',
+  'and hook files can be rewritten or deleted, and its other hooks and settings still apply.',
+  'Your own provider settings, plugins and sign-ins are not used, so the provider checks need a key in',
+  'the environment: ANTHROPIC_API_KEY, CODEX_API_KEY, CURSOR_API_KEY.',
+].join('\n');
+const args = readArgs();
+if (args.help || !args.repo) {
+  (args.help ? console.log : console.error)(usage);
+  process.exit(args.help ? 0 : 1);
 }
 
-const targetRepo = readTargetRepo(legacySmokeArg(args.repo));
-const bundlePath = resolve(legacySmokeArg(args.bundle) || defaultBundle);
-const selectedProviders = (legacySmokeArg(args.providers) || defaultProviders.join(','))
+const targetRepo = readTargetRepo(args.repo);
+const bundlePath = resolve(args.bundle || defaultBundle);
+const selectedProviders = (args.providers || defaultProviders.join(','))
   .split(',')
   .map((provider) => provider.trim().toLowerCase())
   .filter(Boolean);
@@ -86,12 +85,6 @@ process.on('exit', () => rmSync(scratchDir, { recursive: true, force: true, maxR
 prepareScratchDir();
 const childEnv = isolatedEnv();
 
-function legacySmokeArg(value) {
-  // The retired local parser represented a bare flag as the string "true".
-  // Preserve that CLI/error behavior while sharing the repository parser.
-  return value === true ? 'true' : value;
-}
-
 main().catch((error) => {
   restoreHookConfigFiles();
   if (!results.some((result) => !result.pass)) {
@@ -133,6 +126,22 @@ async function main() {
     process.exit(1);
   }
   console.log(`Provider smoke passed. Summary: ${summaryPath}`);
+}
+
+function readArgs() {
+  try {
+    return parseArgs({
+      options: {
+        repo: { type: 'string' },
+        bundle: { type: 'string' },
+        providers: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    }).values;
+  } catch (error) {
+    console.error(`${error.message}\n\n${usage}`);
+    process.exit(1);
+  }
 }
 
 async function checked(name, classification, fn) {
