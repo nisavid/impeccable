@@ -26,8 +26,8 @@ const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/;
 // spaces from being tried at each length.
 const INDENTED_KEY = /^ +(?! )(?:[A-Za-z][A-Za-z0-9_-]*:|.*:(?:\s|$))/;
 // What may follow a key that holds such lines: nothing, or a block scalar header.
-// A trailing comment counts as a value.
-const HOLDS_INDENTED_KEYS = /^\s*(?:[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*)?$/;
+// Only spaces and tabs are blank, as in YAML, and a trailing comment counts as a value.
+const HOLDS_INDENTED_KEYS = /^[ \t]*(?:[|>](?:[1-9][+-]?|[+-][1-9]?)?[ \t]*)?$/;
 
 // The top-level frontmatter keys, in file order. This reads lines, not YAML, so
 // it refuses every column-0 form that is not a plain key, and an indented key

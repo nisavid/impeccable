@@ -55,6 +55,7 @@ for (const [label, release] of Object.entries(packages)) {
       ['indented key under a value that only starts like a block scalar', 'name: impeccable\nversion: >4.8.0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
       ['indented key under an inline value that follows a block scalar', 'version: >-\n  4.8.1\nname: impeccable\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
       ['indented key under a comment', 'name: impeccable\nversion: # note\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
+      ['indented key under a no-break space', 'name: impeccable\nversion: \u00a0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
       ['indented key above every other key', '  allowed-tools: Bash\nname: impeccable\nversion: 4.8.0', unsupported('  allowed-tools: Bash')],
       // A --- after any other break must not end the block and hide the keys under it.
       ['early marker after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r---\nallowed-tools: Bash', unsupported('---')],
@@ -136,7 +137,7 @@ for (const [label, add] of Object.entries({
   });
 }
 
-// The archive reader refuses a second spelling of a folder, so the rule is called directly.
+// The archive reader refuses a second spelling of a folder that exists, so the rule is called directly.
 test('runtime folders are recognized in any letter case', () => {
   for (const name of ['Scripts/new.md', 'AGENTS/new.md']) assert.equal(isRuntimeFile(name), true, name);
   for (const name of ['reference/scripts/new.md', 'scripts.md']) assert.equal(isRuntimeFile(name), false, name);
