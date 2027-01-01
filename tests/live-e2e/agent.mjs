@@ -891,6 +891,10 @@ async function fetchServedModule(url) {
   }
 }
 
+// Follows each renamed key until its entry is done, so that it is renamed once.
+// It is white space to `\s`, so a marked key still reads as a key.
+const RENAMED = '\u1680';
+
 export async function applyManualEditBatchToSource(batch, { tmp, sourceEdits, repair = null, devOrigin = null } = {}) {
   if (!tmp) throw new Error('manual edit apply requires tmp project root');
   const fileCache = new Map();
@@ -971,7 +975,8 @@ export async function applyManualEditBatchToSource(batch, { tmp, sourceEdits, re
               keyRenames,
             });
             if (!replaced.ok) {
-              if (allowAlreadyApplied && sourceAlreadyShowsAppliedOp(body, attempt, op)) {
+              const unmarked = removeRenameMarks(body, keyRenames);
+              if (allowAlreadyApplied && sourceAlreadyShowsAppliedOp(unmarked, attempt, op)) {
                 filesTouched.add(attempt.file);
                 opApplied = true;
                 break;
@@ -1010,6 +1015,7 @@ export async function applyManualEditBatchToSource(batch, { tmp, sourceEdits, re
         fileCache,
         filesTouched,
       });
+      for (const [file, body] of fileCache) fileCache.set(file, removeRenameMarks(body, keyRenames));
       appliedEntryIds.push(entry.id);
     }
   }
@@ -1137,16 +1143,20 @@ function replaceTextInSource(body, { originalText, newText, line, contextHints =
   const matches = allIndexesOf(body, original)
     .filter((index) => !numericDisplayEdit || numericReplacementAllowedAt(body, index, original));
   if (matches.length === 0) return { ok: false, reason: 'originalText not found' };
-  if (matches.length === 1) {
-    return replaceAtIndexWithSourceRules(body, matches[0], original, String(newText));
-  }
+  // Only a renamed key, or one about to be, is left for the rename to change.
+  const replaceAt = (index) => (isInsideKey(body, index, keyRenames, original, String(newText))
+    ? { ok: true, body }
+    : replaceAtIndexWithSourceRules(
+      removeCutMark(body, index + original.length, keyRenames), index, original, String(newText),
+    ));
+  if (matches.length === 1) return replaceAt(matches[0]);
 
   const scored = matches.map((index) => ({
     index,
     score: scoreManualEditMatch(body, index, contextHints),
   })).sort((a, b) => b.score - a.score);
   if (scored[0].score > 0 && scored[0].score > scored[1].score) {
-    return replaceAtIndexWithSourceRules(body, scored[0].index, original, String(newText));
+    return replaceAt(scored[0].index);
   }
   return { ok: false, reason: 'originalText ambiguous' };
 }
@@ -1221,9 +1231,13 @@ function replaceNearLine(body, originalText, newText, line, keyRenames = []) {
     const idx = lines[i].indexOf(originalText);
     if (idx === -1) continue;
     if (isNumericDisplayEdit(originalText, newText) && !numericReplacementAllowedOnLine(lines[i], idx, originalText)) continue;
-    const replacement = sourceReplacementForLine(lines[i], originalText, newText);
-    lines[i] = lines[i].slice(0, idx) + replacement + lines[i].slice(idx + originalText.length);
-    lines[i] = applyCoupledSourceKeyRenames(lines[i], keyRenames);
+    // A match in a protected key is left to the rename, which is the whole edit.
+    if (!isInsideKey(lines[i], idx, keyRenames, originalText, newText)) {
+      const replacement = sourceReplacementForLine(lines[i], originalText, newText);
+      const end = idx + originalText.length;
+      lines[i] = lines[i].slice(0, idx) + replacement + removeCutMark(lines[i], end, keyRenames).slice(end);
+    }
+    lines[i] = applyCoupledSourceKeyRenames(lines[i], keyRenames, { firstOfEachName: true });
     return { ok: true, body: lines.join('\n') };
   }
   return { ok: false, reason: 'originalText not found near sourceHint' };
@@ -1328,8 +1342,9 @@ function quotedSourceString(value, quote) {
   return `'${json.slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
 }
 
-function applyCoupledSourceKeyRenames(line, keyRenames) {
-  if (!keyRenames?.length) return line;
+// The key literals that the renames match, in both quote styles, as they are
+// before a rename (with what each becomes) and after it.
+function keyRenameMatcher(keyRenames) {
   const renamed = new Map();
   for (const { from, to } of keyRenames) {
     for (const quote of ["'", '"']) {
@@ -1337,9 +1352,57 @@ function applyCoupledSourceKeyRenames(line, keyRenames) {
       if (!renamed.has(key)) renamed.set(key, quotedSourceString(to, quote));
     }
   }
-  // An escaped quote is inside a longer string, such as an already renamed key.
-  const pattern = new RegExp(`(?<!\\\\)(?:${[...renamed.keys()].map(escapeRegExp).join('|')})(?=\\s*:)`, 'g');
-  return line.replace(pattern, (key) => renamed.get(key));
+  const anyOf = (keys) => `(?:${[...keys].map(escapeRegExp).join('|')})`;
+  // An escaped quote is inside a longer string.
+  const pending = new RegExp(`(?<!\\\\)${anyOf(renamed.keys())}(?=[^\\S\\n]*:)`, 'g');
+  const done = new RegExp(`${anyOf(renamed.values())}${RENAMED}`, 'g');
+  return { renamed, pending, done };
+}
+
+// An edited line has only the first key of each name and quote style renamed here,
+// so that later edits find the others; the file-wide pass renames the rest.
+function applyCoupledSourceKeyRenames(line, keyRenames, { firstOfEachName = false } = {}) {
+  if (!keyRenames?.length) return line;
+  const { renamed, pending, done } = keyRenameMatcher(keyRenames);
+  const doneKeys = [...line.matchAll(done)];
+  const seen = new Set();
+  return line.replace(pending, (key, index) => {
+    // A match that starts in a renamed key is that key, or text of its new name.
+    if (doneKeys.some((other) => index >= other.index && index < other.index + other[0].length)) return key;
+    if (firstOfEachName && seen.has(key)) return key;
+    seen.add(key);
+    return renamed.get(key) + RENAMED;
+  });
+}
+
+// A write into a renamed key would change it again. So would an old name written
+// into a key that is about to be renamed, as when two names are swapped.
+// Text that starts at the opening quote and ends in the key, such as the quoted
+// name, is inside it; longer text that only begins there is not.
+function isInsideKey(source, index, keyRenames, originalText, newText) {
+  if (!keyRenames.length) return false;
+  const { pending, done } = keyRenameMatcher(keyRenames);
+  const keys = keyRenames.some(({ from }) => from === newText) ? [done, pending] : [done];
+  return keys.some((pattern) => [...source.matchAll(pattern)]
+    .some((key) => index >= key.index && index < key.index + key[0].length
+      && (index > key.index || originalText.length <= key[0].length)));
+}
+
+// Only the marks after renamed keys: the source may hold the character itself.
+function removeRenameMarks(body, keyRenames) {
+  if (!keyRenames.length) return body;
+  return body.replace(keyRenameMatcher(keyRenames).done, (key) => key.slice(0, -1));
+}
+
+// Text written over the end of a renamed key takes the key's mark with it. The
+// mark is at or after `end`, so removing it moves nothing before that.
+function removeCutMark(source, end, keyRenames) {
+  if (!keyRenames.length) return source;
+  const cut = [...source.matchAll(keyRenameMatcher(keyRenames).done)]
+    .find((key) => key.index < end && key.index + key[0].length > end);
+  if (!cut) return source;
+  const mark = cut.index + cut[0].length - 1;
+  return source.slice(0, mark) + source.slice(mark + 1);
 }
 
 async function applyCoupledSourceKeyRenamesForEntry({
