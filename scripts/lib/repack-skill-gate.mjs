@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fail, isGatedFile, same } from './repack-common.mjs';
+import { fail, isGatedFile, isSkillEntry, same } from './repack-common.mjs';
 
 // Skill text can only ask an agent to use what the person's client already
 // allows. Two checks stop the forms that do more than ask: a frontmatter key,
@@ -29,6 +29,10 @@ const INDENTED_KEY = /^ +(?! )(?:[A-Za-z][A-Za-z0-9_-]*:|.*:(?:\s|$))/;
 // Only spaces and tabs are blank, as in YAML, and a trailing comment counts as a value.
 const HOLDS_INDENTED_KEYS = /^[ \t]*(?:[|>](?:[1-9][+-]?|[+-][1-9]?)?[ \t]*)?$/;
 
+// A line that starts with one of these keys, at any indentation, quoted or not.
+// One grants tools and the other registers hooks, so no enrollment admits them.
+const REFUSED_KEY = /^\s*["']?(?:allowed-tools|hooks)["']?\s*:/;
+
 // The top-level frontmatter keys, in file order. This reads lines, not YAML, so
 // it refuses every column-0 form that is not a plain key, and an indented key
 // under a key that cannot hold one.
@@ -41,6 +45,7 @@ function frontmatterKeys(text, label) {
   const keys = [];
   let holdsIndentedKeys = false;
   for (const line of lines.slice(1, end).flatMap(line => line.split(LINE_BREAK))) {
+    if (REFUSED_KEY.test(line)) fail(`${label} SKILL.md frontmatter has a line that starts with allowed-tools or hooks: ${line}`);
     // YAML indents only with spaces. A YAML parser can read a key after a leading
     // tab as a top-level one, so only a leading space marks an indented line.
     const [, key, value] = /^([A-Za-z][A-Za-z0-9_-]*):(.*)$/.exec(line) ?? [];
@@ -56,8 +61,12 @@ function frontmatterKeys(text, label) {
 
 export function requireFrontmatterKeys(skill, enrolled, label) {
   if (!Array.isArray(enrolled) || !enrolled.length || enrolled.some(key => typeof key !== 'string')) fail(`Enrolled ${label} skillFrontmatterKeys are required.`);
-  const keys = frontmatterKeys(skill.find(file => file.name === 'SKILL.md').bytes.toString('utf8'), label).sort();
-  same(keys, [...enrolled].sort(), `${label} SKILL.md frontmatter keys differ from the enrolled ones; review the change. Found: ${keys.join(', ')}`);
+  const entries = skill.filter(isSkillEntry);
+  if (!entries.length) fail(`${label} skill needs a SKILL.md.`);
+  for (const entry of entries) {
+    const keys = frontmatterKeys(entry.bytes.toString('utf8'), label).sort();
+    same(keys, [...enrolled].sort(), `${label} SKILL.md frontmatter keys differ from the enrolled ones; review the change. Found: ${keys.join(', ')}`);
+  }
 }
 
 // Claude Code runs !`command` and a fence opened with ```! before the model sees

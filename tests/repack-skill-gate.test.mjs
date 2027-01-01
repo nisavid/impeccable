@@ -30,38 +30,38 @@ for (const [label, release] of Object.entries(packages)) {
     const differ = found => `${label} SKILL.md frontmatter keys differ from the enrolled ones; review the change. Found: ${found}`;
     const unsupported = line => `Unsupported ${label} SKILL.md frontmatter line: ${line}`;
     for (const [name, lines, message] of [
-      ['new key', 'name: impeccable\nversion: 4.8.0\nallowed-tools: Bash', differ('allowed-tools, name, version')],
-      ['new key with a nested value', 'name: impeccable\nversion: 4.8.0\nhooks:\n  Stop: []', differ('hooks, name, version')],
+      ['new key', 'name: impeccable\nversion: 4.8.0\nmodel: Bash', differ('model, name, version')],
+      ['new key with a nested value', 'name: impeccable\nversion: 4.8.0\nmetadata:\n  Stop: []', differ('metadata, name, version')],
       ['removed key', 'name: impeccable', differ('name')],
       ['repeated key', 'name: impeccable\nversion: 4.8.0\nversion: 4.8.1', differ('name, version, version')],
-      ['quoted key', 'name: impeccable\nversion: 4.8.0\n"allowed-tools": Bash', unsupported('"allowed-tools": Bash')],
+      ['quoted key', 'name: impeccable\nversion: 4.8.0\n"model": Bash', unsupported('"model": Bash')],
       ['comment', 'name: impeccable\nversion: 4.8.0\n# note', unsupported('# note')],
-      ['explicit key', 'name: impeccable\nversion: 4.8.0\n? allowed-tools\n: Bash', unsupported('? allowed-tools')],
-      ['flow mapping', 'name: impeccable\nversion: 4.8.0\n{allowed-tools: Bash}', unsupported('{allowed-tools: Bash}')],
+      ['explicit key', 'name: impeccable\nversion: 4.8.0\n? model\n: Bash', unsupported('? model')],
+      ['flow mapping', 'name: impeccable\nversion: 4.8.0\n{model: Bash}', unsupported('{model: Bash}')],
       ['document end marker', 'name: impeccable\nversion: 4.8.0\n...', unsupported('...')],
-      ['space before the colon', 'name: impeccable\nversion: 4.8.0\nallowed-tools : Bash', unsupported('allowed-tools : Bash')],
-      ['key after a tab', 'name: impeccable\nversion: 4.8.0\n\tallowed-tools: Bash', unsupported('\tallowed-tools: Bash')],
-      ['key after a no-break space', 'name: impeccable\nversion: 4.8.0\n\u00a0allowed-tools: Bash', unsupported('\u00a0allowed-tools: Bash')],
-      ['key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\rallowed-tools: Bash', differ('allowed-tools, name, version')],
-      ['key after a line separator', 'name: impeccable\nversion: 4.8.0\u2028allowed-tools: Bash', differ('allowed-tools, name, version')],
+      ['space before the colon', 'name: impeccable\nversion: 4.8.0\nmodel : Bash', unsupported('model : Bash')],
+      ['key after a tab', 'name: impeccable\nversion: 4.8.0\n\tmodel: Bash', unsupported('\tmodel: Bash')],
+      ['key after a no-break space', 'name: impeccable\nversion: 4.8.0\n\u00a0model: Bash', unsupported('\u00a0model: Bash')],
+      ['key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\rmodel: Bash', differ('model, name, version')],
+      ['key after a line separator', 'name: impeccable\nversion: 4.8.0\u2028model: Bash', differ('model, name, version')],
       // An indented line that reads as a key needs a parent key that can hold it.
-      ['indented key under an inline value', 'name: impeccable\nversion: 4.8.0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key without a space after the colon', 'name: impeccable\nversion: 4.8.0\n  allowed-tools:Bash', unsupported('  allowed-tools:Bash')],
-      ['indented key with an empty value', 'name: impeccable\nversion: 4.8.0\n  hooks:', unsupported('  hooks:')],
-      ['indented quoted key', 'name: impeccable\nversion: 4.8.0\n  "allowed-tools": Bash', unsupported('  "allowed-tools": Bash')],
-      ['indented key with a space before the colon', 'name: impeccable\nversion: 4.8.0\n  allowed-tools : Bash', unsupported('  allowed-tools : Bash')],
-      ['indented key after a blank line and a plain line', 'name: impeccable\nversion: 4.8.0\n\n  more\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key under a value that only starts like a block scalar', 'name: impeccable\nversion: >4.8.0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key under an inline value that follows a block scalar', 'version: >-\n  4.8.1\nname: impeccable\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key under a comment', 'name: impeccable\nversion: # note\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key under a no-break space', 'name: impeccable\nversion: \u00a0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
-      ['indented key above every other key', '  allowed-tools: Bash\nname: impeccable\nversion: 4.8.0', unsupported('  allowed-tools: Bash')],
+      ['indented key under an inline value', 'name: impeccable\nversion: 4.8.0\n  model: Bash', unsupported('  model: Bash')],
+      ['indented key without a space after the colon', 'name: impeccable\nversion: 4.8.0\n  model:Bash', unsupported('  model:Bash')],
+      ['indented key with an empty value', 'name: impeccable\nversion: 4.8.0\n  model:', unsupported('  model:')],
+      ['indented quoted key', 'name: impeccable\nversion: 4.8.0\n  "model": Bash', unsupported('  "model": Bash')],
+      ['indented key with a space before the colon', 'name: impeccable\nversion: 4.8.0\n  model : Bash', unsupported('  model : Bash')],
+      ['indented key after a blank line and a plain line', 'name: impeccable\nversion: 4.8.0\n\n  more\n  model: Bash', unsupported('  model: Bash')],
+      ['indented key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r  model: Bash', unsupported('  model: Bash')],
+      ['indented key under a value that only starts like a block scalar', 'name: impeccable\nversion: >4.8.0\n  model: Bash', unsupported('  model: Bash')],
+      ['indented key under an inline value that follows a block scalar', 'version: >-\n  4.8.1\nname: impeccable\n  model: Bash', unsupported('  model: Bash')],
+      ['indented key under a comment', 'name: impeccable\nversion: # note\n  model: Bash', unsupported('  model: Bash')],
+      ['indented key under a no-break space', 'name: impeccable\nversion: \u00a0\n  model: Bash', unsupported('  model: Bash')],
+      ['indented key above every other key', '  model: Bash\nname: impeccable\nversion: 4.8.0', unsupported('  model: Bash')],
       // A --- after any other break must not end the block and hide the keys under it.
-      ['early marker after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r---\nallowed-tools: Bash', unsupported('---')],
-      ['early marker after a next-line character', 'name: impeccable\nversion: 4.8.0\u0085---\nallowed-tools: Bash', unsupported('---')],
-      ['early marker after a line separator', 'name: impeccable\nversion: 4.8.0\u2028---\nallowed-tools: Bash', unsupported('---')],
-      ['early marker after a paragraph separator', 'name: impeccable\nversion: 4.8.0\u2029---\nallowed-tools: Bash', unsupported('---')],
+      ['early marker after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r---\nmodel: Bash', unsupported('---')],
+      ['early marker after a next-line character', 'name: impeccable\nversion: 4.8.0\u0085---\nmodel: Bash', unsupported('---')],
+      ['early marker after a line separator', 'name: impeccable\nversion: 4.8.0\u2028---\nmodel: Bash', unsupported('---')],
+      ['early marker after a paragraph separator', 'name: impeccable\nversion: 4.8.0\u2029---\nmodel: Bash', unsupported('---')],
     ]) rejects(release(frontmatter(lines)), message, name);
 
     for (const [name, lines] of [
@@ -79,6 +79,23 @@ for (const [label, release] of Object.entries(packages)) {
     assert.doesNotThrow(() => buildCandidate(release(text => `${text}\nallowed-tools: this grants tools.\n`)));
     // CRLF lines are read like LF ones.
     assert.doesNotThrow(() => buildCandidate(release(text => text.replaceAll('\n', '\r\n'))));
+  });
+
+  test(`${label} SKILL.md frontmatter may hold no line that starts with allowed-tools or hooks, whatever is enrolled`, () => {
+    for (const key of ['allowed-tools', 'hooks']) {
+      for (const [lines, line] of [
+        ...[`${key}: x`, `${key}:x`, `${key}:`, `${key} : x`, `"${key}": x`, `'${key}' : x`, `  ${key}: x`, `\t${key}: x`, ` \t \u00a0"${key}"\t: x`, `  "${key}":x`].map(line => [`name: impeccable\nversion: 4.8.0\n${line}`, line]),
+        // These stand where another indented key may.
+        [`name: impeccable\nversion:\n  ${key}: x`, `  ${key}: x`],
+        [`name: impeccable\nversion: |\n  ${key}: x`, `  ${key}: x`],
+      ]) {
+        const input = release(frontmatter(lines));
+        enrollment[label](input.policy).skillFrontmatterKeys.push(key);
+        rejects(rebind(input), `${label} SKILL.md frontmatter has a line that starts with allowed-tools or hooks: ${line}`, line);
+      }
+    }
+    // Another key that only contains one of the names is not one of them.
+    assert.doesNotThrow(() => buildCandidate(release(frontmatter('name: impeccable\nversion:\n  my-hooks: x\n  hooks-note: x'))));
   });
 
   test(`${label} SKILL.md needs a frontmatter block that ends in a plain marker`, () => {
@@ -125,6 +142,10 @@ for (const [label, add] of Object.entries({
     for (const name of ['reference/new.JS', 'reference/new.Mjs', 'reference/new.PS1']) rejects(add(name), message, name);
   });
 
+  test(`${label} skill may not hold a second SKILL.md in any letter case`, () => {
+    for (const name of ['reference/SKILL.md', 'reference/skill.md', 'reference/Skill.MD']) rejects(add(name), 'Unexpected nested skill.', name);
+  });
+
   test(`${label} package needs its enrolled copied-file extensions`, () => {
     for (const value of [undefined, [], '.md', [1], ['md'], ['.MD'], ['.'], [''], ['.md', '.md']]) {
       const input = add('reference/new.md');
@@ -149,6 +170,15 @@ test('a policy may enroll another copied-file extension, and the message names e
   skill.push(file('bin/helper', '', 0o755));
   assert.doesNotThrow(() => requireCopiedFileExtensions(skill, ['.html', '.md', '.svg'], 'Codex'));
   assert.throws(() => requireCopiedFileExtensions(skill, ['.md'], 'Codex'), { message: 'Codex skill holds copied files whose extension is not enrolled; review them: a.html, b.svg' });
+});
+
+// In a build, the skill identity check stops a second one first, so the gate is called directly.
+test('the frontmatter check reads every SKILL.md, in any letter case', () => {
+  const good = file('SKILL.md', '---\nname: impeccable\n---\n');
+  const other = file('reference/skill.md', '---\nname: impeccable\nmodel: x\n---\n');
+  assert.doesNotThrow(() => requireFrontmatterKeys([good], ['name'], 'Codex'));
+  for (const skill of [[good, other], [other, good]]) assert.throws(() => requireFrontmatterKeys(skill, ['name'], 'Codex'), /frontmatter keys differ/);
+  assert.throws(() => requireFrontmatterKeys([file('reference/a.md', '')], ['name'], 'Codex'), { message: 'Codex skill needs a SKILL.md.' });
 });
 
 // In a build, the skill identity check stops most of these first, so the gate is called directly.

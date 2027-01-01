@@ -43,13 +43,17 @@ export const isRuntimeFile = name => /^(?:scripts|agents)\/|\.(?:js|mjs|cjs|sh|c
 // file with an executable bit.
 export const isGatedFile = file => isRuntimeFile(file.name) || (file.mode & 0o111) !== 0;
 
+// A SKILL.md in any folder. A filesystem that ignores letter case finds it under
+// any spelling of the name.
+export const isSkillEntry = file => path.posix.basename(file.name).toLowerCase() === 'skill.md';
+
 export function requireSkillIdentity(skill) {
   const files = new Map(skill.map(file => [file.name, file]));
   const skillText = checkedFile(files, 'SKILL.md').bytes.toString('utf8');
   const frontmatter = /^---\r?\n([\s\S]*?)(?<=\n)---[ \t]*(?:\r?\n|$)/.exec(skillText)?.[1] ?? '';
   const names = [...frontmatter.matchAll(/^name:[ \t]*(.*)$/gm)];
   if (names.length !== 1 || names[0][1].trim() !== 'impeccable') fail('Unexpected upstream skill identity.');
-  if (skill.some(file => file.name !== 'SKILL.md' && file.name.endsWith('/SKILL.md'))) fail('Unexpected nested skill.');
+  if (skill.some(file => file.name !== 'SKILL.md' && isSkillEntry(file))) fail('Unexpected nested skill.');
 }
 
 export function validateSupportLinks(skill, files) {

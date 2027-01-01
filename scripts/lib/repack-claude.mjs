@@ -172,11 +172,12 @@ function claudeHooks(archiveFiles, claude, pin) {
 const sortedNames = files => files.map(file => file.name).sort();
 
 // The Codex skill nests its own subagents under agents/; the Claude plugin
-// ships agents at its root instead, so that folder is Codex-only. Everything
-// else in the enrolled runtime, executable, and required inventories applies
-// to the Claude skill exactly, byte for byte and mode for mode.
+// ships agents at its root instead, so that folder is Codex-only in any letter
+// case. Everything else in the enrolled runtime, executable, and required
+// inventories applies to the Claude skill exactly, byte for byte and mode for
+// mode.
 function requireEnrolledRuntime(skill, codexSkill, policy) {
-  const shared = names => names.filter(name => !name.startsWith('agents/')).sort();
+  const shared = names => names.filter(name => !/^agents\//i.test(name)).sort();
   const files = new Map(skill.map(file => [file.name, file]));
   for (const name of new Set([...REQUIRED_SKILL_FILES, ...shared(policy.requiredSkillFiles)])) checkedFile(files, name);
   same(sortedNames(skill.filter(file => isRuntimeFile(file.name))), shared(policy.runtimeFiles), 'Claude runtime-file inventory differs from the enrolled runtime.');

@@ -199,6 +199,25 @@ test('binds a Claude copy of an executable outside the runtime paths to the enro
   assert.throws(build(claudeSkillFile('bin/helper', '#!/bin/sh\necho other helper\n', { mode: 0o755 })), { message: 'Claude runtime differs from the enrolled Codex runtime: bin/helper' });
 });
 
+test('an agents folder is Codex-only in any letter case', () => {
+  const message = 'Claude runtime-file inventory differs from the enrolled runtime.';
+  assert.throws(() => buildCandidate(fixture(undefined, [], { changeClaude: claudeSkillFile('Agents/new.md', 'New\n') })), { message });
+  // The policy enrolls this spelling for Codex. The fixture copies every Codex
+  // file outside agents/ to the Claude skill, so at first the folder is in both.
+  const name = 'Agents/impeccable_documenter.toml';
+  const respelled = changeClaude => {
+    const input = fixture(files => { files.find(entry => entry.name.startsWith('agents/')).name = name; }, [], { changeClaude });
+    const { runtimeFiles, runtimeBaseline } = input.policy;
+    runtimeFiles[runtimeFiles.indexOf('agents/impeccable_documenter.toml')] = name;
+    runtimeBaseline.files.push({ path: name, sha256: sha256('name = "impeccable_documenter"\n') });
+    return rebind(input);
+  };
+  assert.throws(() => buildCandidate(respelled()), { message });
+  assert.doesNotThrow(() => buildCandidate(respelled(({ archive, sources }) => {
+    for (const list of [archive.skill, sources]) list.splice(list.findIndex(entry => entry.name.endsWith(name)), 1);
+  })));
+});
+
 const signedKeys = generateKeyPairSync('ed25519');
 // A release signed by one key, so that two of them can share a policy.
 const release = (...changes) => fixture(undefined, [], { keys: signedKeys, changeClaude: files => changes.forEach(change => change(files)) });
