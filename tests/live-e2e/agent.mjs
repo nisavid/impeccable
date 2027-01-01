@@ -1322,15 +1322,24 @@ function sourceReplacementForLine(line, originalText, newText) {
   return next;
 }
 
+function quotedSourceString(value, quote) {
+  const json = JSON.stringify(value);
+  if (quote === '"') return json;
+  return `'${json.slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
+}
+
 function applyCoupledSourceKeyRenames(line, keyRenames) {
-  let out = line;
-  for (const { from, to } of keyRenames || []) {
-    const escaped = escapeRegExp(from);
-    out = out.replace(new RegExp(`'${escaped}'(?=\\s*:)`), () => JSON.stringify(to));
-    // Skip \" so this pass does not rewrite inside a key the first pass wrote.
-    out = out.replace(new RegExp(`(?<!\\\\)"${escaped}"(?=\\s*:)`), () => JSON.stringify(to));
+  if (!keyRenames?.length) return line;
+  const renamed = new Map();
+  for (const { from, to } of keyRenames) {
+    for (const quote of ["'", '"']) {
+      const key = quotedSourceString(from, quote);
+      if (!renamed.has(key)) renamed.set(key, quotedSourceString(to, quote));
+    }
   }
-  return out;
+  // An escaped quote is inside a longer string, such as an already renamed key.
+  const pattern = new RegExp(`(?<!\\\\)(?:${[...renamed.keys()].map(escapeRegExp).join('|')})(?=\\s*:)`, 'g');
+  return line.replace(pattern, (key) => renamed.get(key));
 }
 
 async function applyCoupledSourceKeyRenamesForEntry({

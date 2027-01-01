@@ -239,46 +239,110 @@ describe('live-e2e agent output translation', () => {
 });
 
 // Exercises applyCoupledSourceKeyRenames via applyManualEditBatchToSource.
-// Both quote styles normalize to JSON strings so arbitrary labels stay intact.
+// Each case gives the key literal expected in single and in double quotes.
 describe('live-e2e agent source-key renames', () => {
   const cases = [
-    ['a trailing backslash', 'Label\\'],
-    ['quotes', 'The "Pro" plan\'s price'],
-    ['a replacement pattern', 'Save $& more'],
-    ['a line break', 'Two\nlines'],
-    ['a quote followed by the old name', '12"Label'],
+    ['a trailing backslash', 'Label\\', String.raw`'Label\\'`, String.raw`"Label\\"`],
+    ['quotes', 'The "Pro" plan\'s price', String.raw`'The "Pro" plan\'s price'`, String.raw`"The \"Pro\" plan's price"`],
+    ['a replacement pattern', 'Save $& more', `'Save $& more'`, `"Save $& more"`],
+    ['a line break', 'Two\nlines', String.raw`'Two\nlines'`, String.raw`"Two\nlines"`],
+    ['a quote followed by the old name', '12"Label', `'12"Label'`, String.raw`"12\"Label"`],
+    ['the old name in single quotes and a colon', "See 'Label': x", String.raw`'See \'Label\': x'`, `"See 'Label': x"`],
+    ['the old name in double quotes and a colon', 'See "Label": x', `'See "Label": x'`, String.raw`"See \"Label\": x"`],
   ];
 
-  for (const [description, name] of cases) {
-    it(`renames single- and double-quoted keys to a name with ${description}`, async () => {
-      const tmp = mkdtempSync(join(tmpdir(), 'impeccable-key-rename-'));
-      try {
-        mkdirSync(join(tmp, 'src'));
-        writeFileSync(join(tmp, 'src/page.html'), '<h1>Label</h1>\n');
-        writeFileSync(join(tmp, 'src/keys.js'), "({ 'Label': 1 });\n({ \"Label\": 2 });\n");
+  const renameKeys = async (tmp, originalText, newText) => {
+    writeFileSync(join(tmp, 'src/page.html'), `<h1>${originalText}</h1>\n`);
+    const result = await applyManualEditBatchToSource({
+      entries: [{
+        id: 'entry-a',
+        ops: [{ ref: 'title', originalText, newText, sourceHint: { file: 'src/page.html', line: 1 } }],
+      }],
+      candidates: [{ entryId: 'entry-a', ref: 'title', objectKeyMatches: [{ file: 'src/keys.js' }] }],
+    }, { tmp });
+    assert.equal(result.status, 'done');
+    return readFileSync(join(tmp, 'src/keys.js'), 'utf-8');
+  };
 
-        const result = await applyManualEditBatchToSource({
-          entries: [{
-            id: 'entry-a',
-            ops: [{
-              ref: 'title',
-              originalText: 'Label',
-              newText: name,
-              sourceHint: { file: 'src/page.html', line: 1 },
-            }],
-          }],
-          candidates: [{ entryId: 'entry-a', ref: 'title', objectKeyMatches: [{ file: 'src/keys.js' }] }],
-        }, { tmp });
+  const withProject = async (run) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'impeccable-key-rename-'));
+    try {
+      mkdirSync(join(tmp, 'src'));
+      await run(tmp);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
 
-        assert.equal(result.status, 'done');
-        const key = JSON.stringify(name);
-        assert.equal(
-          readFileSync(join(tmp, 'src/keys.js'), 'utf-8'),
-          `({ ${key}: 1 });\n({ ${key}: 2 });\n`,
-        );
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
-    });
+  for (const [description, name, single, double] of cases) {
+    it(`renames keys to a name with ${description}, and back`, () => withProject(async (tmp) => {
+      const before = `({ 'Label': 1 });\n({ "Label": 2 });\n`;
+      writeFileSync(join(tmp, 'src/keys.js'), before);
+
+      assert.equal(await renameKeys(tmp, 'Label', name), `({ ${single}: 1 });\n({ ${double}: 2 });\n`);
+      assert.equal(await renameKeys(tmp, name, 'Label'), before);
+    }));
+  }
+
+  it('renames every key on a line', () => withProject(async (tmp) => {
+    writeFileSync(join(tmp, 'src/keys.js'), `[{ 'Label': 1 }, { "Label": 2 }, { 'Label': 3 }, { "Label": 4 }];\n`);
+
+    assert.equal(
+      await renameKeys(tmp, 'Label', 'New'),
+      `[{ 'New': 1 }, { "New": 2 }, { 'New': 3 }, { "New": 4 }];\n`,
+    );
+  }));
+
+  // A numeric label is not renamed as a key, so its edit has no renames.
+  it('edits a line with a colon when there is no key to rename', () => withProject(async (tmp) => {
+    writeFileSync(join(tmp, 'src/rows.js'), 'const row = { count: 7 };\n');
+
+    const result = await applyManualEditBatchToSource({
+      entries: [{
+        id: 'entry-a',
+        ops: [{ ref: 'count', originalText: '7', newText: '8', sourceHint: { file: 'src/rows.js', line: 1 } }],
+      }],
+    }, { tmp });
+
+    assert.equal(result.status, 'done');
+    assert.equal(readFileSync(join(tmp, 'src/rows.js'), 'utf-8'), 'const row = { count: 8 };\n');
+  }));
+
+  it('renames keys that swap names on one line', () => withProject(async (tmp) => {
+    writeFileSync(join(tmp, 'src/page.html'), '<h1>A1</h1>\n<h2>B1</h2>\n');
+    writeFileSync(join(tmp, 'src/keys.js'), `({ 'A1': 1, "B1": 2 });\n`);
+    const swap = (originalText, newText, line) => ({ ref: originalText, originalText, newText, sourceHint: { file: 'src/page.html', line } });
+
+    const result = await applyManualEditBatchToSource({
+      entries: [{ id: 'entry-a', ops: [swap('A1', 'B1', 1), swap('B1', 'A1', 2)] }],
+      candidates: [{ entryId: 'entry-a', ref: 'A1', objectKeyMatches: [{ file: 'src/keys.js' }] }],
+    }, { tmp });
+
+    assert.equal(result.status, 'done');
+    assert.equal(readFileSync(join(tmp, 'src/keys.js'), 'utf-8'), `({ 'B1': 1, "A1": 2 });\n`);
+  }));
+
+  // A key on the edited line is processed twice: with the edit, then file-wide.
+  const editedLineCases = [
+    ['single', "See 'Label': x", `{ 'Label': 1 }`, String.raw`{ 'See \'Label\': x': 1 }`],
+    ['double', '12"Label', `{ "Label": 1 }`, String.raw`{ "12\"Label": 1 }`],
+  ];
+
+  for (const [style, name, before, after] of editedLineCases) {
+    it(`leaves a renamed ${style}-quoted key intact when its line is processed again`, () => withProject(async (tmp) => {
+      writeFileSync(join(tmp, 'src/page.jsx'), `const title = <h1>Label</h1>, keys = ${before};\n`);
+
+      const result = await applyManualEditBatchToSource({
+        entries: [{
+          id: 'entry-a',
+          ops: [{ ref: 'title', originalText: 'Label', newText: name, sourceHint: { file: 'src/page.jsx', line: 1 } }],
+        }],
+      }, { tmp });
+
+      assert.equal(result.status, 'done');
+      // Only the key is checked: the helper also rewrites a quoted name in the heading.
+      const source = readFileSync(join(tmp, 'src/page.jsx'), 'utf-8');
+      assert.ok(source.endsWith(`keys = ${after};\n`), source);
+    }));
   }
 });

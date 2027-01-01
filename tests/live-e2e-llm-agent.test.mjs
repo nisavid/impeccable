@@ -219,10 +219,10 @@ describe('live-e2e LLM agent provider replay', () => {
       const data = readFileSync(join(tmp, 'src/data.js'), 'utf-8');
       const visuals = readFileSync(join(tmp, 'src/visuals.js'), 'utf-8');
       assert.match(data, /label:\s*'New Label'/);
-      assert.match(data, /["']New Label["']:\s*'007'/);
-      assert.doesNotMatch(data, /["']Old Label["']:\s*7/);
-      assert.match(visuals, /["']New Label["']:\s*'<svg><\/svg>'/);
-      assert.doesNotMatch(visuals, /["']Old Label["']:\s*'<svg><\/svg>'/);
+      assert.match(data, /'New Label':\s*'007'/);
+      assert.doesNotMatch(data, /'Old Label':\s*7/);
+      assert.match(visuals, /'New Label':\s*'<svg><\/svg>'/);
+      assert.doesNotMatch(visuals, /'Old Label':\s*'<svg><\/svg>'/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -256,10 +256,10 @@ describe('live-e2e LLM agent provider replay', () => {
       const data = readFileSync(join(tmp, 'src/data.js'), 'utf-8');
       const visuals = readFileSync(join(tmp, 'src/visuals.js'), 'utf-8');
       assert.match(data, /label:\s*'Old Label'/);
-      assert.match(data, /["']Old Label["']:\s*7/);
-      assert.doesNotMatch(data, /["']Old Label["']:\s*'7'/);
-      assert.match(visuals, /["']Old Label["']:\s*'<svg><\/svg>'/);
-      assert.doesNotMatch(visuals, /["']New Label["']:\s*'<svg><\/svg>'/);
+      assert.match(data, /'Old Label':\s*7/);
+      assert.doesNotMatch(data, /'Old Label':\s*'7'/);
+      assert.match(visuals, /'Old Label':\s*'<svg><\/svg>'/);
+      assert.doesNotMatch(visuals, /'New Label':\s*'<svg><\/svg>'/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
