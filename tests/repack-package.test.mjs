@@ -395,7 +395,7 @@ test('checks the signature before it parses the archive', () => {
   for (const run of [buildCandidate, checkEnrollment]) {
     assert.throws(() => run(signedBy(privateKey)), { message: 'Upstream signature verification failed.' });
     // The same bytes under the enrolled key reach the parser, which refuses them.
-    assert.throws(() => run(signedBy(keys.privateKey)), error => !/signature/i.test(error.message));
+    assert.throws(() => run(signedBy(keys.privateKey)), { message: 'Invalid ZIP size.' });
   }
 });
 

@@ -2,10 +2,10 @@ import path from 'node:path';
 import { fail, isGatedFile, same } from './repack-common.mjs';
 
 // Skill text can only ask an agent to use what the person's client already
-// allows. These checks stop the two forms that do more than ask: a frontmatter
-// key, which can grant tools or register hooks, and a shell command that the
-// client runs when the skill loads. Only files of an enrolled kind count as
-// skill text.
+// allows. Two checks stop the forms that do more than ask: a frontmatter key,
+// which can grant tools or register hooks, and a shell command that the client
+// runs when the skill loads. A third stops a copied file of a kind that no
+// review has enrolled.
 
 // Every skill file that the capability gate does not bind is a copied one, and
 // its extension must be enrolled exactly as written.
@@ -20,10 +20,13 @@ export function requireCopiedFileExtensions(skill, enrolled, label) {
 // YAML also breaks lines at these characters, so a key after one of them counts.
 const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/;
 
-// An indented line that reads as a key: a plain key, or any text before a colon
-// that ends the line or stands before white space.
-const INDENTED_KEY = /^ +(?:[A-Za-z][A-Za-z0-9_-]*:|.*:(?:\s|$))/;
+// An indented line that reads as a key: any text before a colon that ends the
+// line or stands before white space, as in YAML, or a plain key before any
+// colon, as the top-level reader takes it. The lookahead keeps a long run of
+// spaces from being tried at each length.
+const INDENTED_KEY = /^ +(?! )(?:[A-Za-z][A-Za-z0-9_-]*:|.*:(?:\s|$))/;
 // What may follow a key that holds such lines: nothing, or a block scalar header.
+// A trailing comment counts as a value.
 const HOLDS_INDENTED_KEYS = /^\s*(?:[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*)?$/;
 
 // The top-level frontmatter keys, in file order. This reads lines, not YAML, so
@@ -35,11 +38,11 @@ function frontmatterKeys(text, label) {
   const lines = text.split(/\r?\n/);
   const end = lines.findIndex((line, index) => index > 0 && line.startsWith('---'));
   if (lines[0] !== '---' || lines[end] !== '---') fail(`${label} SKILL.md needs a frontmatter block between two --- lines.`);
-  // YAML indents only with spaces. A YAML parser can read a key after a leading
-  // tab as a top-level one, so only a leading space marks an indented line.
   const keys = [];
   let holdsIndentedKeys = false;
   for (const line of lines.slice(1, end).flatMap(line => line.split(LINE_BREAK))) {
+    // YAML indents only with spaces. A YAML parser can read a key after a leading
+    // tab as a top-level one, so only a leading space marks an indented line.
     const [, key, value] = /^([A-Za-z][A-Za-z0-9_-]*):(.*)$/.exec(line) ?? [];
     if (key) {
       keys.push(key);

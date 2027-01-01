@@ -78,7 +78,7 @@ The reviewed `policy.json` supplies `schema: 1`, `repository: "pbakaus/impeccabl
 | `licenseFiles` | Every copied license and notice, each with `name` and `sha256` |
 | `requiredSkillFiles` | Required relative support paths, including `SKILL.md`, launcher, Windows launcher, and engine `VERSION` |
 | `executableFiles` | Complete sorted list of relative files with any Unix executable bit |
-| `runtimeFiles` | Complete relative inventory under `scripts/` and `agents/`, plus files elsewhere with supported executable extensions in any letter case |
+| `runtimeFiles` | Complete relative inventory under `scripts/` and `agents/`, plus files elsewhere with supported executable extensions; folder names and extensions match in any letter case |
 | `runtimeOrigins` | Complete sorted literal HTTP(S) origins found in those runtime files and in every executable file |
 | `reviewedUpstreamVersion` | The upstream version, such as `4.10.0`, whose payload the last review read |
 | `skillFrontmatterKeys` | Every top-level frontmatter key of the signed Codex `SKILL.md` |
@@ -128,10 +128,10 @@ Copied skill text can still steer an agent toward other tools that the person ha
 Three checks run on every `check` and `build`:
 
 - **Copied-file extensions.** Every copied skill file must have an extension listed in the package's `copiedFileExtensions`, in the same letter case. A file with any other extension, or with none, stops the build for review.
-- **Frontmatter keys.** The top-level keys of each packaged `SKILL.md` must equal the enrolled `skillFrontmatterKeys`. This check does not compare values, so a new version line passes. Inside the block, a line that starts in the first column must be a plain key: a letter, then letters, digits, `_`, or `-`, then a colon. A quoted key, a comment, or any other form there stops the build, as does a missing or unclosed block. A line that starts with a tab counts as starting in the first column and stops the build. An indented line that reads as a key may stand only under a key that has no value on its own line or that opens a block scalar with `|` or `>`.
+- **Frontmatter keys.** The top-level keys of each packaged `SKILL.md` must equal the enrolled `skillFrontmatterKeys`. This check does not compare values, so a new version line passes. Inside the block, a line that starts in the first column must be a plain key: a letter, then letters, digits, `_`, or `-`, then a colon. A quoted key, a comment, or any other form there stops the build, as does a missing or unclosed block. A line that starts with a tab counts as starting in the first column and stops the build. An indented line that reads as a key may stand only under a key that has no value on its own line or that opens a block scalar with `|` or `>`. A trailing comment counts as a value.
 - **Load-time commands.** No packaged markdown file may contain an exclamation mark directly followed by a backtick, or three backticks or tildes followed by an exclamation mark, with or without spaces between them. Claude Code runs both forms when a skill loads, before the model sees the text.
 
-Changing a `copiedFileExtensions` or `skillFrontmatterKeys` list is a reviewed enrollment. The frontmatter check covers top-level keys: one that is not enrolled stops the build, and an enrolled one passes with any value. A reviewer must not enroll `allowed-tools` in either list. When a release stops for review, also read the copied skill text that changed since `reviewedUpstreamVersion`, which can be older than the last published release. Set `reviewedUpstreamVersion` to the new version in the policy that the review approves.
+Changing a `copiedFileExtensions` or `skillFrontmatterKeys` list is a reviewed enrollment. The frontmatter check covers top-level keys: one that is not enrolled stops the build, and an enrolled one passes with any value. A reviewer must not enroll `allowed-tools` in either list, because it grants tools. When a release stops for review, also read the copied skill text that changed since `reviewedUpstreamVersion`, which can be older than the last published release. Set `reviewedUpstreamVersion` to the new version in the policy that the review approves.
 
 ## Enroll the Claude surface
 

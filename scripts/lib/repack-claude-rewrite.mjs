@@ -6,7 +6,7 @@
 //
 // One upstream step is left out on purpose: upstream strips `allowed-tools` from
 // the SKILL.md frontmatter. Here it stays, so the builder's check of the
-// frontmatter keys sees it. Do not enroll that key.
+// frontmatter keys sees it. Do not enroll that key: it grants tools.
 //
 // Every replacement is a function, so no `$` in it is read as a pattern.
 export const PROJECT_SCRIPTS = '.claude/skills/impeccable/scripts';
