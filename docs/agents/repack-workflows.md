@@ -4,7 +4,7 @@
 stable skill release that this fork hasn't republished. If a reviewed
 enrollment covers that release, it builds and validates a repack candidate.
 
-**The workflow is not active, and it cannot publish yet.** Its schedule is
+**The workflow runs only by hand, and it cannot publish yet.** Its schedule is
 commented out, and its publish job stops with an error before any write. See
 [Turn it on](#turn-it-on) for what each step still needs.
 
@@ -119,7 +119,7 @@ prerequisites. None is fully met as of 2026-12-31:
 | Prerequisite | Current state |
 | --- | --- |
 | Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is on `main` with its schedule off. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
-| Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags. `marketplace` has no ruleset, and no reviewed command can advance it; both are part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
+| Repository integration controls | Rulesets protect `main`, `marketplace`, and existing `repack-v*` tags. No reviewed command can advance `marketplace` yet; that is part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
 | Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
 
 Hourly checks only read, so they would work without the last two. #10 makes no
