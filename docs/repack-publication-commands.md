@@ -23,7 +23,16 @@ Before its first write, an advance reads GitHub and stops unless all of these ho
 - the hosted snapshot commit has the same tree as the pinned local objects;
 - the branch's active rules include both `deletion` and `non_fast_forward`.
 
-It reads the advance commit back and checks its tree and its one parent before it moves the branch. Afterward it checks the head, the hosted `catalogBlob` and `pluginTree`, and the release and asset again. The result is `{"outcome": "marketplace-verified", "head", "snapshot", "previous"}`. Keep `head` with the release records: it is the next release's `previous`. Take `previous` from that record, never from what the branch names now. For the first advance, it is the commit that the first release put on the branch, `2272c9838425c9e4fce9a763573a1d9294e4d4e0`: the branch `marketplace` and the tag `repack-v4.10.0` both name it, so verify that with a read. If the branch names any other commit, or the record is missing, stop and ask the owner. The one exception is the settled recovery described below. After an advance the branch's head is not the tagged snapshot commit; its tree is the snapshot's, and the tag still names the snapshot.
+The command does not read who may bypass those rules. Before each advance, the operator confirms that the ruleset on `marketplace` has an empty bypass list. The first command gives the ID of each ruleset that applies to the branch; run the second for each ID, signed in as the owner, and expect `[]`:
+
+```sh
+gh api repos/nisavid/impeccable/rules/branches/marketplace --jq '[.[].ruleset_id] | unique[]'
+gh api repos/nisavid/impeccable/rulesets/<ruleset ID> --jq .bypass_actors
+```
+
+If the first command prints no ID, or the second prints anything other than `[]`, a blank line included, stop and ask the owner.
+
+The command reads the advance commit back and checks its tree and its one parent before it moves the branch. Afterward it checks the head, the hosted `catalogBlob` and `pluginTree`, and the release and asset again. The result is `{"outcome": "marketplace-verified", "head", "snapshot", "previous"}`. Keep `head` with the release records: it is the next release's `previous`. Take `previous` from that record, never from what the branch names now. For the first advance, it is the commit that the first release put on the branch, `2272c9838425c9e4fce9a763573a1d9294e4d4e0`: the branch `marketplace` and the tag `repack-v4.10.0` both name it, so verify that with a read. If the branch names any other commit, or the record is missing, stop and ask the owner. The one exception is the settled recovery described below. After an advance the branch's head is not the tagged snapshot commit; its tree is the snapshot's, and the tag still names the snapshot.
 
 If an advance stops, `marketplace` names either `previous` or the advance commit, unless another writer moved it. A stop before the branch update can leave one commit on GitHub that no ref names; it holds only the tagged snapshot's files and needs no cleanup. If the branch already names a commit with the snapshot's tree and `previous` as its only parent, the command accepts it as recovery only when the pinned boundary carries `attemptSettled: true`; it then repeats the reads and the final checks and writes nothing. Any other head stops with `marketplace conflict`. To correct a bad release, publish a higher version; this command never moves the branch backward.
 
