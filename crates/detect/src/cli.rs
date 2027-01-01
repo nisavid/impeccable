@@ -88,7 +88,7 @@ Options:
                       a file has no inventory. New items are listed
   --fix               Show a unified diff of deterministic fixes for reported
                       findings without modifying files (local paths only)
-  --write             With --fix: apply the fixes to disk in place
+  --write             With --fix: apply the fixes, replacing each changed file
   --rule <id>         With --fix: restrict fixes to one or more rule ids
                       (repeatable or comma-separated)
   --help              Show this help message
