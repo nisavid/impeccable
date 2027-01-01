@@ -1,7 +1,7 @@
 import { safePath } from './repack-zip.mjs';
 import { checkedFile, fail, FORK_REPOSITORY_URL, hash, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 import { PROJECT_SCRIPTS, rewriteAgentMarkdown, rewriteSkillMarkdown } from './repack-claude-rewrite.mjs';
-import { requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
+import { requireCopiedFileExtensions, requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
 // Catalog identity for the Claude marketplace snapshot. A distinct name keeps
 // the fork's catalog beside upstream's `impeccable` marketplace in one client
@@ -24,7 +24,7 @@ const HOOKS_SOURCE = `${HOOKS_SOURCE_PREFIX}hooks.json`;
 const AGENT_SOURCE_PREFIX = 'plugin/agents/';
 export const SKILL_SOURCE_PREFIX = 'plugin/skills/impeccable/';
 
-const ENROLLMENT_KEYS = ['agentsPrefix', 'excludedSourcePaths', 'hooks', 'projectHooksPath', 'skillFrontmatterKeys', 'skillPrefix', 'sourceFiles'];
+const ENROLLMENT_KEYS = ['agentsPrefix', 'copiedFileExtensions', 'excludedSourcePaths', 'hooks', 'projectHooksPath', 'skillFrontmatterKeys', 'skillPrefix', 'sourceFiles'];
 
 function requireEnrollment(claude) {
   if (!claude || typeof claude !== 'object' || Object.keys(claude).sort().join() !== ENROLLMENT_KEYS.join() ||
@@ -201,6 +201,7 @@ export function buildClaudePackage({ archive, codexSkill, policy, pins: pinList,
   requireStagedEquality([...skill, ...agents], pluginListing, pluginFiles);
   requireReviewedPins(agents, pins.agents);
   requireEnrolledRuntime(skill, codexSkill, policy);
+  requireCopiedFileExtensions(skill, claude.copiedFileExtensions, 'Claude');
   validateSupportLinks(skill, new Map(skill.map(file => [file.name, file])));
   // The listing now equals the hooks file, the enrolled exclusions, and the paths
   // of the signed copy, all of which the reservation binds.

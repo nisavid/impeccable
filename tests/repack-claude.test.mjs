@@ -208,7 +208,7 @@ test('releases that differ only in copied skill content pass check and build und
   const releases = {
     first: release(guide('audit')),
     'changed file': release(guide('polish')),
-    'added file': release(guide('audit'), claudeSkillFile('reference/new.md', 'New\n'), claudeSkillFile('assets/new.svg', '<svg/>\n')),
+    'added file': release(guide('audit'), claudeSkillFile('reference/new.md', 'New\n')),
   };
   const built = {};
   for (const [name, input] of Object.entries(releases)) {
@@ -255,6 +255,8 @@ test('a release that changes a reviewed Claude surface stops under the earlier p
     'changed engine version': [claudeSkillFile('scripts/VERSION', '0.1.19\n'), 'Claude runtime differs from the enrolled Codex runtime: scripts/VERSION'],
     'changed engine checksums': [claudeSkillFile('scripts/engine-checksums.txt', engineManifest('0.1.18', '56789')), 'Claude runtime differs from the enrolled Codex runtime: scripts/engine-checksums.txt'],
     'added runtime file': [claudeSkillFile('reference/tool.py', 'pass\n'), 'Claude runtime-file inventory differs from the enrolled runtime.'],
+    'added runtime file in upper case': [claudeSkillFile('reference/tool.PY', 'pass\n'), 'Claude runtime-file inventory differs from the enrolled runtime.'],
+    'added image': [claudeSkillFile('assets/new.svg', '<svg/>\n'), 'Claude skill holds copied files whose extension is not enrolled; review them: assets/new.svg'],
     'added executable': [claudeSkillFile('reference/tool', '#!/bin/sh\n', { mode: 0o755 }), 'Claude executable inventory differs from the enrolled executables.'],
     'new area of plugin/': [({ sources }) => sources.push(file('plugin/commands/design.md', 'Command\n')), 'Staged plugin file is not enrolled: plugin/commands/design.md'],
   };

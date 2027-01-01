@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
-import { publicKeyHex } from '../scripts/sign-bundle.mjs';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { publicKeyHex, signBundle } from '../scripts/sign-bundle.mjs';
 import { readZip } from '../scripts/lib/repack-zip.mjs';
-import { buildCandidate, verifyInputs } from '../scripts/lib/repack-package.mjs';
+import { buildCandidate, checkEnrollment, verifyInputs } from '../scripts/lib/repack-package.mjs';
 import { sha256 } from '../scripts/repack.mjs';
 import { writeCandidate, validateCandidate } from '../scripts/repack.mjs';
 import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -367,6 +367,36 @@ test('rejects corrupt assets, changed input bindings, changed trust and unsuppor
   assert.throws(mutate(input => {
     repin(input, '.claude-plugin/plugin.json', { bytes: json({ name: 'impeccable', version: '4.8.0', mcpServers: { bad: {} } }) });
   }), /manifest/);
+});
+
+// Pins other archive or signature bytes, as an acquisition of them would.
+function repinAssets(input, changes) {
+  Object.assign(input, changes);
+  for (const [asset, bytes] of [[input.pin.assets[0], input.universal], [input.pin.assets[1], input.signature]]) Object.assign(asset, { size: bytes.length, sha256: sha256(bytes) });
+  return rebind(input);
+}
+
+test('a signature accepts only the archive it was made for, even when the pin names another', () => {
+  const keys = generateKeyPairSync('ed25519');
+  const release = text => fixture(skills => { skills.find(entry => entry.name === 'reference/guide.md').bytes = Buffer.from(text); }, [], { claude: false, keys });
+  const other = release('Other\n');
+  assert.doesNotThrow(() => buildCandidate(other));
+  const swapped = repinAssets(release('Guide\n'), { universal: other.universal });
+  // Equal sizes leave only the archive digest to tell the two apart.
+  assert.equal(swapped.universal.length, release('Guide\n').universal.length);
+  for (const run of [buildCandidate, checkEnrollment]) assert.throws(() => run(swapped), { message: 'Upstream signature identity mismatch.' });
+});
+
+test('checks the signature before it parses the archive', () => {
+  const keys = generateKeyPairSync('ed25519');
+  const universal = Buffer.from('not a ZIP archive');
+  const signedBy = privateKey => repinAssets(fixture(undefined, [], { keys }), { universal, signature: json(signBundle(universal, '4.8.0', privateKey, { enrolled: publicKeyHex(createPublicKey(privateKey)) })) });
+  const { privateKey } = generateKeyPairSync('ed25519');
+  for (const run of [buildCandidate, checkEnrollment]) {
+    assert.throws(() => run(signedBy(privateKey)), { message: 'Upstream signature verification failed.' });
+    // The same bytes under the enrolled key reach the parser, which refuses them.
+    assert.throws(() => run(signedBy(keys.privateKey)), error => !/signature/i.test(error.message));
+  }
 });
 
 test('requires pinned Git objects to be strings and the upstream version to be one the allocator accepts', () => {

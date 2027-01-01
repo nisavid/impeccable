@@ -78,13 +78,14 @@ The reviewed `policy.json` supplies `schema: 1`, `repository: "pbakaus/impeccabl
 | `licenseFiles` | Every copied license and notice, each with `name` and `sha256` |
 | `requiredSkillFiles` | Required relative support paths, including `SKILL.md`, launcher, Windows launcher, and engine `VERSION` |
 | `executableFiles` | Complete sorted list of relative files with any Unix executable bit |
-| `runtimeFiles` | Complete relative inventory under `scripts/` and `agents/`, plus files elsewhere with supported executable extensions |
+| `runtimeFiles` | Complete relative inventory under `scripts/` and `agents/`, plus files elsewhere with supported executable extensions in any letter case |
 | `runtimeOrigins` | Complete sorted literal HTTP(S) origins found in those runtime files and in every executable file |
 | `reviewedUpstreamVersion` | The upstream version, such as `4.10.0`, whose payload the last review read |
 | `skillFrontmatterKeys` | Every top-level frontmatter key of the signed Codex `SKILL.md` |
+| `copiedFileExtensions` | Extensions that copied skill text in the Codex skill may have: `[".md"]` |
 | `runtimeBaseline` | Reviewed capability descriptions, and the content hash of every runtime file and every executable file except the two engine identity files |
 
-Enrollment requires review; deriving a fresh policy from every downloaded payload would bypass the capability-change gate. Runtime-file discovery also recognizes `.js`, `.mjs`, `.cjs`, `.sh`, `.cmd`, `.bat`, `.ps1`, `.py`, `.rb`, `.pl`, `.wasm`, `.exe`, `.dll`, `.so`, and `.dylib`. The origin scanner recognizes literal strings only. It cannot establish that a program has no dynamic endpoints or other new behavior. Investigate suspected expansion under the trust decision even if this scanner passes.
+Enrollment requires review; deriving a fresh policy from every downloaded payload would bypass the capability-change gate. Runtime-file discovery also recognizes `.js`, `.mjs`, `.cjs`, `.sh`, `.cmd`, `.bat`, `.ps1`, `.py`, `.rb`, `.pl`, `.wasm`, `.exe`, `.dll`, `.so`, and `.dylib`, in any letter case. The origin scanner recognizes literal strings only. It cannot establish that a program has no dynamic endpoints or other new behavior. Investigate suspected expansion under the trust decision even if this scanner passes.
 
 `runtimeBaseline.capabilities` contains nonempty review descriptions for `hookExecution`, `executableSelection`, `engineAcquisition`, `cacheMutation`, `networkDestinations`, `browserLoopback`, and `processAndFilesystemAuthority`. Describe the automatic hooks, executable selection and overrides, acquisition and verification, cache writes, configurable destinations, browser and loopback behavior, and authority inherited from the caller. These descriptions set the review boundary.
 
@@ -124,12 +125,13 @@ Copied skill text is `SKILL.md` and every other skill file that is neither a run
 
 Copied skill text can still steer an agent toward other tools that the person has given it. The fork sets no limit on that; the person's own permission settings do.
 
-Two checks run on every `check` and `build`:
+Three checks run on every `check` and `build`:
 
-- **Frontmatter keys.** The top-level keys of each packaged `SKILL.md` must equal the enrolled `skillFrontmatterKeys`. This check does not compare values, so a new version line passes. Inside the block, a line that starts in the first column must be a plain key: a letter, then letters, digits, `_`, or `-`, then a colon. A quoted key, a comment, or any other form there stops the build, as does a missing or unclosed block. A line that starts with a tab counts as starting in the first column and stops the build.
+- **Copied-file extensions.** Every copied skill file must have an extension listed in the package's `copiedFileExtensions`, in the same letter case. A file with any other extension, or with none, stops the build for review.
+- **Frontmatter keys.** The top-level keys of each packaged `SKILL.md` must equal the enrolled `skillFrontmatterKeys`. This check does not compare values, so a new version line passes. Inside the block, a line that starts in the first column must be a plain key: a letter, then letters, digits, `_`, or `-`, then a colon. A quoted key, a comment, or any other form there stops the build, as does a missing or unclosed block. A line that starts with a tab counts as starting in the first column and stops the build. An indented line that reads as a key may stand only under a key that has no value on its own line or that opens a block scalar with `|` or `>`.
 - **Load-time commands.** No packaged markdown file may contain an exclamation mark directly followed by a backtick, or three backticks or tildes followed by an exclamation mark, with or without spaces between them. Claude Code runs both forms when a skill loads, before the model sees the text.
 
-Changing either `skillFrontmatterKeys` list is a reviewed enrollment. Enrolling `allowed-tools` in the Claude list does not build: the fork's rewrite keeps the key and upstream's strips it, so the built `SKILL.md` cannot equal the staged one. When a release stops for review, also read the copied skill text that changed since `reviewedUpstreamVersion`, which can be older than the last published release. Set `reviewedUpstreamVersion` to the new version in the policy that the review approves.
+Changing a `copiedFileExtensions` or `skillFrontmatterKeys` list is a reviewed enrollment. The frontmatter check covers top-level keys: one that is not enrolled stops the build, and an enrolled one passes with any value. A reviewer must not enroll `allowed-tools` in either list. When a release stops for review, also read the copied skill text that changed since `reviewedUpstreamVersion`, which can be older than the last published release. Set `reviewedUpstreamVersion` to the new version in the policy that the review approves.
 
 ## Enroll the Claude surface
 
@@ -142,10 +144,11 @@ Add a `claude` object to the reviewed policy only for a Claude delivery. Without
 | `projectHooksPath` | `.claude/settings.json` |
 | `hooks` | Complete expected Claude plugin hook object, equal to upstream `plugin/hooks/hooks.json` |
 | `skillFrontmatterKeys` | Every top-level frontmatter key of the built Claude `SKILL.md` |
+| `copiedFileExtensions` | Extensions that copied skill text in the Claude skill may have: `[".md"]` |
 | `sourceFiles` | `plugin/hooks/hooks.json` and every `plugin/agents/*.md` file at the selected source commit, each with `path`, `mode`, and `sha256` |
 | `excludedSourcePaths` | Sorted paths of every file in the selected source commit's `plugin/` subtree outside the skill, agents, and hooks, such as `plugin/.claude-plugin/plugin.json`, reviewed as outside the Claude package |
 
-The enrollment has exactly these seven fields. Agents and hooks must be `0644`. A pin under `plugin/skills/impeccable/` fails with a message that names each pin to remove.
+The enrollment has exactly these eight fields. Agents and hooks must be `0644`. A pin under `plugin/skills/impeccable/` fails with a message that names each pin to remove.
 
 Stage the selected source commit's complete `plugin/` subtree under `sourceRoot/plugin/`, for example with `git archive <commit> plugin | tar -x -C <sourceRoot>`. List the staged tree with `(cd <sourceRoot> && find plugin -type f -print0 | LC_ALL=C sort -z)` and the source commit with `git ls-tree -r --name-only -z <commit> -- plugin | LC_ALL=C sort -z`. Both commands use NUL-terminated names so that Git quotes none of them. Confirm that the two outputs are identical (`export-ignore` attributes can drop files from an archive), and retain both outputs as enrollment evidence. The repacker does not authenticate the staged tree against the source commit, so these outputs are the evidence that the staged tree is complete. Compare each pinned file with the selected source commit's Git blob, as for the other supplemental files.
 
@@ -163,7 +166,7 @@ A reservation binds the pin, the policy, and the procedure revision, so an enrol
 node scripts/repack.mjs check check-request.json
 ```
 
-A check request is a build request without `reservation`: `procedureRevision` and paths `universal`, `signature`, `pin`, `policy`, and `sourceRoot`. `check` loads the inputs as `build` does and runs the same verification and assembly code, using the upstream version as a placeholder for the allocated one. It verifies the asset pins and signature, the supplemental and Claude source pins, the runtime baseline and engine identity, the frontmatter keys and load-time commands of each package, the support links, the portable hooks and manifest, and, with Claude enrolled, the enrollment's agreement with the staged `plugin/` subtree, the equality of the built skill and agents with the staged ones, the agent pins, the Claude runtime inventories, and the Claude hooks. It makes no reservation, writes no file, and discards the assembled outputs. Its `check.inputsSha256` is the value the reservation's `binding.inputsSha256` must carry. Its `check.observedEngine` is the engine identity read from the archive; look at it now, before a version is reserved. A failure stops the freeze before allocation; return it for a decision rather than reserving.
+A check request is a build request without `reservation`: `procedureRevision` and paths `universal`, `signature`, `pin`, `policy`, and `sourceRoot`. `check` loads the inputs as `build` does and runs the same verification and assembly code, using the upstream version as a placeholder for the allocated one. It verifies the asset pins and signature, the supplemental and Claude source pins, the runtime baseline and engine identity, the copied-file extensions, frontmatter keys, and load-time commands of each package, the support links, the portable hooks and manifest, and, with Claude enrolled, the enrollment's agreement with the staged `plugin/` subtree, the equality of the built skill and agents with the staged ones, the agent pins, the Claude runtime inventories, and the Claude hooks. It makes no reservation, writes no file, and discards the assembled outputs. Its `check.inputsSha256` is the value the reservation's `binding.inputsSha256` must carry. Its `check.observedEngine` is the engine identity read from the archive; look at it now, before a version is reserved. A failure stops the freeze before allocation; return it for a decision rather than reserving.
 
 ## Reserve one version
 

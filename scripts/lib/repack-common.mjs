@@ -35,9 +35,8 @@ export const REQUIRED_SKILL_FILES = ['SKILL.md', 'scripts/impeccable', 'scripts/
 export const inputsDigest = ({ pin, policy }) => hash(jsonBytes({ pin, policy }));
 
 // Defines the policy's `runtimeFiles` inventory: everything under scripts/ and
-// agents/ in the skill tree, plus executable extensions anywhere.
-export const isRuntimeFile = name => name.startsWith('scripts/') || name.startsWith('agents/') ||
-  /\.(?:js|mjs|cjs|sh|cmd|bat|ps1|py|rb|pl|wasm|exe|dll|so|dylib)$/.test(name);
+// agents/ in the skill tree, plus executable extensions anywhere, in any letter case.
+export const isRuntimeFile = name => /^(?:scripts|agents)\/|\.(?:js|mjs|cjs|sh|cmd|bat|ps1|py|rb|pl|wasm|exe|dll|so|dylib)$/i.test(name);
 
 // The skill files the capability gate binds: runtime files, and every other
 // file with an executable bit.

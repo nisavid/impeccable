@@ -1,15 +1,34 @@
-import { fail, same } from './repack-common.mjs';
+import path from 'node:path';
+import { fail, isGatedFile, same } from './repack-common.mjs';
 
 // Skill text can only ask an agent to use what the person's client already
 // allows. These checks stop the two forms that do more than ask: a frontmatter
 // key, which can grant tools or register hooks, and a shell command that the
-// client runs when the skill loads.
+// client runs when the skill loads. Only files of an enrolled kind count as
+// skill text.
+
+// Every skill file that the capability gate does not bind is a copied one, and
+// its extension must be enrolled exactly as written.
+export function requireCopiedFileExtensions(skill, enrolled, label) {
+  if (!Array.isArray(enrolled) || !enrolled.length || enrolled.some(extension => typeof extension !== 'string' || !/^\.[a-z0-9]+$/.test(extension)) || new Set(enrolled).size !== enrolled.length) {
+    fail(`Enrolled ${label} copiedFileExtensions are required, each once, as a dot and lower-case letters or digits.`);
+  }
+  const others = skill.filter(file => !isGatedFile(file) && !enrolled.includes(path.posix.extname(file.name))).map(file => file.name).sort();
+  if (others.length) fail(`${label} skill holds copied files whose extension is not enrolled; review them: ${others.join(', ')}`);
+}
 
 // YAML also breaks lines at these characters, so a key after one of them counts.
 const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/;
 
+// An indented line that reads as a key: a plain key, or any text before a colon
+// that ends the line or stands before white space.
+const INDENTED_KEY = /^ +(?:[A-Za-z][A-Za-z0-9_-]*:|.*:(?:\s|$))/;
+// What may follow a key that holds such lines: nothing, or a block scalar header.
+const HOLDS_INDENTED_KEYS = /^\s*(?:[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*)?$/;
+
 // The top-level frontmatter keys, in file order. This reads lines, not YAML, so
-// it refuses every column-0 form that is not a plain key.
+// it refuses every column-0 form that is not a plain key, and an indented key
+// under a key that cannot hold one.
 function frontmatterKeys(text, label) {
   // The two markers are found on LF and CRLF lines only. A --- after any other
   // break must not end the block and hide the keys under it.
@@ -18,11 +37,18 @@ function frontmatterKeys(text, label) {
   if (lines[0] !== '---' || lines[end] !== '---') fail(`${label} SKILL.md needs a frontmatter block between two --- lines.`);
   // YAML indents only with spaces. A YAML parser can read a key after a leading
   // tab as a top-level one, so only a leading space marks an indented line.
-  return lines.slice(1, end).flatMap(line => line.split(LINE_BREAK)).filter(line => /^[^ ]/.test(line)).map(line => {
-    const key = /^([A-Za-z][A-Za-z0-9_-]*):/.exec(line)?.[1];
-    if (!key) fail(`Unsupported ${label} SKILL.md frontmatter line: ${line}`);
-    return key;
-  });
+  const keys = [];
+  let holdsIndentedKeys = false;
+  for (const line of lines.slice(1, end).flatMap(line => line.split(LINE_BREAK))) {
+    const [, key, value] = /^([A-Za-z][A-Za-z0-9_-]*):(.*)$/.exec(line) ?? [];
+    if (key) {
+      keys.push(key);
+      holdsIndentedKeys = HOLDS_INDENTED_KEYS.test(value);
+    } else if (/^[^ ]/.test(line) || (!holdsIndentedKeys && INDENTED_KEY.test(line))) {
+      fail(`Unsupported ${label} SKILL.md frontmatter line: ${line}`);
+    }
+  }
+  return keys;
 }
 
 export function requireFrontmatterKeys(skill, enrolled, label) {

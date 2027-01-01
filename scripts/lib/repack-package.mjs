@@ -4,7 +4,7 @@ import { signaturePayload } from '../sign-bundle.mjs';
 import { allocateVersion, parseStableVersion } from './repack-version.mjs';
 import { checkedFile, digest, fail, FORK_REPOSITORY_URL, hash, inputsDigest, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
 import { buildClaudePackage, SKILL_SOURCE_PREFIX } from './repack-claude.mjs';
-import { requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
+import { requireCopiedFileExtensions, requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
 export { jsonBytes };
 function commit(value) {
@@ -160,6 +160,7 @@ function validateSkill(skill, policy) {
   same(executables, [...policy.executableFiles].sort(), 'Upstream executable inventory changed; review capabilities.');
   const runtime = skill.filter(file => isRuntimeFile(file.name));
   same(runtime.map(file => file.name).sort(), [...policy.runtimeFiles].sort(), 'Upstream runtime-file inventory changed; review capabilities.');
+  requireCopiedFileExtensions(skill, policy.copiedFileExtensions, 'Codex');
   // The origin scan covers runtime files plus every executable, and the
   // content baseline covers the same files except the engine identity files,
   // so an enrolled executable outside the runtime paths cannot change bytes

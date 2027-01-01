@@ -5,7 +5,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCandidate, checkEnrollment } from '../scripts/lib/repack-package.mjs';
-import { requireFrontmatterKeys, requireNoLoadTimeCommands } from '../scripts/lib/repack-skill-gate.mjs';
+import { isRuntimeFile } from '../scripts/lib/repack-common.mjs';
+import { requireCopiedFileExtensions, requireFrontmatterKeys, requireNoLoadTimeCommands } from '../scripts/lib/repack-skill-gate.mjs';
 import { claudePluginSkill, claudeProjectSkill, claudeSkillFile, file, fixture, json, rebind, repin } from './lib/repack-fixture.mjs';
 import { sha256 } from '../scripts/repack.mjs';
 
@@ -43,6 +44,16 @@ for (const [label, release] of Object.entries(packages)) {
       ['key after a no-break space', 'name: impeccable\nversion: 4.8.0\n\u00a0allowed-tools: Bash', unsupported('\u00a0allowed-tools: Bash')],
       ['key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\rallowed-tools: Bash', differ('allowed-tools, name, version')],
       ['key after a line separator', 'name: impeccable\nversion: 4.8.0\u2028allowed-tools: Bash', differ('allowed-tools, name, version')],
+      // An indented line that reads as a key needs a parent key that can hold it.
+      ['indented key under an inline value', 'name: impeccable\nversion: 4.8.0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
+      ['indented key without a space after the colon', 'name: impeccable\nversion: 4.8.0\n  allowed-tools:Bash', unsupported('  allowed-tools:Bash')],
+      ['indented key with an empty value', 'name: impeccable\nversion: 4.8.0\n  hooks:', unsupported('  hooks:')],
+      ['indented quoted key', 'name: impeccable\nversion: 4.8.0\n  "allowed-tools": Bash', unsupported('  "allowed-tools": Bash')],
+      ['indented key with a space before the colon', 'name: impeccable\nversion: 4.8.0\n  allowed-tools : Bash', unsupported('  allowed-tools : Bash')],
+      ['indented key after a blank line and a plain line', 'name: impeccable\nversion: 4.8.0\n\n  more\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
+      ['indented key after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
+      ['indented key under a value that only starts like a block scalar', 'name: impeccable\nversion: >4.8.0\n  allowed-tools: Bash', unsupported('  allowed-tools: Bash')],
+      ['indented key above every other key', '  allowed-tools: Bash\nname: impeccable\nversion: 4.8.0', unsupported('  allowed-tools: Bash')],
       // A --- after any other break must not end the block and hide the keys under it.
       ['early marker after a lone carriage return', 'name: impeccable\nversion: 4.8.0\r---\nallowed-tools: Bash', unsupported('---')],
       ['early marker after a next-line character', 'name: impeccable\nversion: 4.8.0\u0085---\nallowed-tools: Bash', unsupported('---')],
@@ -53,6 +64,9 @@ for (const [label, release] of Object.entries(packages)) {
     for (const [name, lines] of [
       ['changed version', 'name: impeccable\nversion: 4.8.1'],
       ['other order, nested lines, and blank lines', 'version: >-\n  4.8.1\n  allowed-tools\n\nname: impeccable'],
+      ['nested keys under an empty value', 'name: impeccable\nversion: \n  number: 4.8.1\n\n  parts:\n    major: 4'],
+      ...['|', '>', '|-', '>+', '|2', '>2-', '>-2'].map(header => [`key-like text in a ${header} block`, `name: impeccable\nversion: ${header}\n  Note: 4.8.1`]),
+      ['plain text continued on an indented line', 'name: impeccable\nversion: 4.8.1\n  and later'],
     ]) {
       const input = release(frontmatter(lines));
       assert.deepEqual(json(input.policy), json(reviewed.policy), name);
@@ -91,6 +105,44 @@ for (const [label, release] of Object.entries(packages)) {
     assert.doesNotThrow(() => buildCandidate(release(skill => `${skill}\nDone! Run \`git branch\`, not \`!important\`.\n\n\`\`\`sh\n! git diff --quiet\n\`\`\`\n`)));
   });
 }
+
+for (const [label, add] of Object.entries({
+  Codex: name => fixture(skills => { skills.push(file(name, 'New\n')); }, [], { keys, claude: false }),
+  Claude: name => fixture(undefined, [], { keys, changeClaude: claudeSkillFile(name, 'New\n') }),
+})) {
+  test(`${label} copied skill files must have an enrolled extension`, () => {
+    for (const name of ['reference/new.md', 'new.md', 'reference/new.js.md']) assert.doesNotThrow(() => buildCandidate(add(name)), name);
+    for (const name of ['assets/new.svg', 'page.html', 'data.json', 'reference/new.ts', 'reference/new.node', 'reference/new.MD', 'reference/new.md.txt', 'reference/new', 'reference/.md', 'reference.md/new', 'LICENSE']) {
+      rejects(add(name), `${label} skill holds copied files whose extension is not enrolled; review them: ${name}`, name);
+    }
+  });
+
+  test(`${label} runtime files are recognized in any letter case`, () => {
+    const message = label === 'Codex' ? 'Upstream runtime-file inventory changed; review capabilities.' : 'Claude runtime-file inventory differs from the enrolled runtime.';
+    for (const name of ['reference/new.JS', 'reference/new.Mjs', 'reference/new.PS1']) rejects(add(name), message, name);
+    // The archive reader refuses a second spelling of a folder, so the rule is called directly.
+    for (const name of ['Scripts/new.md', 'AGENTS/new.md']) assert.equal(isRuntimeFile(name), true, name);
+  });
+
+  test(`${label} package needs its enrolled copied-file extensions`, () => {
+    for (const value of [undefined, [], '.md', [1], ['md'], ['.MD'], ['.'], [''], ['.md', '.md']]) {
+      const input = add('reference/new.md');
+      enrollment[label](input.policy).copiedFileExtensions = value;
+      assert.throws(() => buildCandidate(rebind(input)), { message: `Enrolled ${label} copiedFileExtensions are required, each once, as a dot and lower-case letters or digits.` });
+    }
+    const input = add('reference/new.md');
+    delete enrollment[label](input.policy).copiedFileExtensions;
+    assert.throws(() => buildCandidate(rebind(input)), /copiedFileExtensions are required|Complete Claude enrollment required/);
+  });
+}
+
+test('a policy may enroll another copied-file extension, and the message names every other file', () => {
+  const skill = ['SKILL.md', 'b.svg', 'a.html', 'scripts/new.html'].map(name => file(name, ''));
+  // An executable is bound by its own inventory, whatever its extension.
+  skill.push(file('bin/helper', '', 0o755));
+  assert.doesNotThrow(() => requireCopiedFileExtensions(skill, ['.html', '.md', '.svg'], 'Codex'));
+  assert.throws(() => requireCopiedFileExtensions(skill, ['.md'], 'Codex'), { message: 'Codex skill holds copied files whose extension is not enrolled; review them: a.html, b.svg' });
+});
 
 // In a build, the skill identity check stops most of these first, so the gate is called directly.
 test('the frontmatter gate itself refuses a missing or unclosed block', () => {
