@@ -59,8 +59,9 @@ repository private would end the free runners.
 
 ## Enrollment
 
-`repack-enrollment/` holds two files, now for `skill-v4.13.22`. The pull request
-that adds or changes them is the enrollment's review.
+`repack-enrollment/` holds two files. `acceptance.json` names the upstream release
+that they enroll. The pull request that adds or changes them is the enrollment's
+review.
 
 An enrollment needs no upstream sync. The build takes upstream's signed archive
 and files from its release commit, not this fork's copy of them.
@@ -117,7 +118,7 @@ prerequisites. None is fully met as of 2026-12-31:
 
 | Prerequisite | Current state |
 | --- | --- |
-| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is still in review under #10. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
+| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is on `main` with its schedule off. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
 | Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags. `marketplace` has no ruleset, and no reviewed command can advance it; both are part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
 | Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
 
@@ -128,8 +129,7 @@ owner narrows them.
 
 **Manual checks**
 
-1. Merge the workflow to `main`. Manual runs work only from there.
-2. Run it and read the result:
+Manual runs work only from `main`. Start one and read the result:
 
 ```sh
 gh workflow view repack-refresh.yml -R nisavid/impeccable
@@ -338,7 +338,7 @@ requests. The repository has no Actions secrets and no `release` environment.
 | `sync-generated-output.yml` | disabled | Keep disabled. It writes generated output for upstream's release branches. |
 | `release.yml`, `promote.yml` | active | Upstream's releases. They start only by hand and default to a dry run. Disabling both is recommended and is the owner's decision. |
 | CodeQL and Copilot review | active | Managed by GitHub. Keep. |
-| `repack-refresh.yml` | not on `main` yet | New, and the only workflow for repack releases. |
+| `repack-refresh.yml` | active | Keep. The only workflow for repack releases. It starts only by hand while its schedule is off. |
 
 To read the current states:
 
