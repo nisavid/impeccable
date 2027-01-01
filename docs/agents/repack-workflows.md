@@ -182,9 +182,9 @@ gh variable set REPACK_REFRESH_PUBLISH -R nisavid/impeccable --body true
 ```
 
 The publish job's token can write repository contents. It can't bypass the
-rules on `main` or change an existing `repack-v*` tag. The `marketplace` branch
-has no ruleset, and `contents: write` could also edit or delete a published
-release or its assets.
+rules on `main`, delete or force-push `marketplace`, or change an existing
+`repack-v*` tag. It can add commits to `marketplace`, and `contents: write`
+could also edit or delete a published release or its assets.
 
 ## Turn it off
 
