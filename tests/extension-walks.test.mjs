@@ -624,7 +624,7 @@ describe('walk consent rules', () => {
       button.innerText = label;
       popup.innerText = `We use cookies on this site.\n${label}`;
       const started = performance.now();
-      // The timeout stops a backtracking regex mid-match; a plain call would hang before the elapsed time is checked.
+      // The timeout stops a backtracking regex mid-match; a plain call could stall for a long time before the elapsed time is checked.
       const popups = vm.runInContext('autoconsentHeuristics.getPotentialPopups()', win, { timeout: 2000 });
       return { ms: performance.now() - started, kind: popups[0]?.buttons[0]?.regexClassification };
     };
