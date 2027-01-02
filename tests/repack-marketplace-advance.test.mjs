@@ -177,7 +177,7 @@ test('an advance adds one commit with the snapshot tree on the old head, and the
     assert.notEqual(result.head, f.target.commit);
     assert.equal(f.hostedGit(['show', '-s', '--format=%T %P', result.head]), `${f.target.tree} ${f.current.commit}`);
     // The commit differs from the snapshot only in its parent.
-    const raw = commit => execFileSync('/usr/bin/git', [`--git-dir=${join(f.dir, 'hosted.git')}`, 'cat-file', 'commit', commit], { encoding: 'utf8' });
+    const raw = commit => execFileSync('/usr/bin/git', [`--git-dir=${join(f.dir, 'hosted.git')}`, 'cat-file', 'commit', commit], { env: gitEnv(f.dir), encoding: 'utf8' });
     assert.equal(raw(result.head).replace(`parent ${f.current.commit}\n`, ''), raw(f.target.commit));
     // The tag still names the snapshot.
     assert.equal(f.hostedGit(['rev-parse', `refs/tags/${f.request.tag}`]), f.target.commit);
