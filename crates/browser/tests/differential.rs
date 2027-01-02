@@ -16,6 +16,9 @@
 //! - `IMPECCABLE_DIFF_BUNDLED=1` — let puppeteer use its bundled Chrome
 //!   instead of the discovered one.
 
+#[path = "support/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -82,28 +85,28 @@ fn handle(mut stream: TcpStream, dir: &Path) {
         .unwrap_or("/")
         .trim_start_matches('/')
         .to_string();
-    let file = dir.join(&path);
-    let (status, ctype, body) = match std::fs::read(&file) {
-        Ok(bytes) if !path.contains("..") => {
-            let ct = if path.ends_with(".css") {
-                "text/css"
-            } else if path.ends_with(".js") {
-                "application/javascript"
-            } else if path.ends_with(".png") {
-                "image/png"
-            } else if path.ends_with(".svg") {
-                "image/svg+xml"
-            } else {
-                "text/html; charset=utf-8"
-            };
-            ("200 OK", ct, bytes)
-        }
-        _ => (
-            "404 Not Found",
-            "text/html; charset=utf-8",
-            b"<h1>404</h1>".to_vec(),
-        ),
-    };
+    let (status, ctype, body) =
+        match fixtures::resolve_fixture(dir, &path).and_then(|file| std::fs::read(file).ok()) {
+            Some(bytes) => {
+                let ct = if path.ends_with(".css") {
+                    "text/css"
+                } else if path.ends_with(".js") {
+                    "application/javascript"
+                } else if path.ends_with(".png") {
+                    "image/png"
+                } else if path.ends_with(".svg") {
+                    "image/svg+xml"
+                } else {
+                    "text/html; charset=utf-8"
+                };
+                ("200 OK", ct, bytes)
+            }
+            None => (
+                "404 Not Found",
+                "text/html; charset=utf-8",
+                b"<h1>404</h1>".to_vec(),
+            ),
+        };
     let head = format!(
         "HTTP/1.0 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
