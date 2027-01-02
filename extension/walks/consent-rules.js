@@ -1,4 +1,4 @@
-/*! @duckduckgo/autoconsent 18.9.0, MPL-2.0 (https://mozilla.org/MPL/2.0/), https://github.com/duckduckgo/autoconsent (below the bridge, modified only in ACKNOWLEDGE_PATTERNS[0] to remove redundant `des cookies`/`de cookies` alternations) */
+/*! @duckduckgo/autoconsent 18.9.0, MPL-2.0 (https://mozilla.org/MPL/2.0/), https://github.com/duckduckgo/autoconsent (below the bridge, modified only in ACKNOWLEDGE_PATTERNS[0] to remove overlapping `des cookies`/`de cookies` alternations) */
 if (!globalThis.__impeccableConsent) {
 (function consentBridge(rules, config) {
   const w = globalThis;
