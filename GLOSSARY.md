@@ -18,3 +18,12 @@ A published version of the repack, distinct from its upstream baseline. A packag
 
 **Qualified marketplace snapshot**:
 The catalog and plugin payload that have passed the selected publication checks. Availability of this snapshot does not establish that a consumer has synchronized or loaded it.
+
+**Delivery record**:
+The exposure-inventory entry for one private delivery of a candidate. It carries the full allocated `version` and the reservation's digest as `reservationSha256`. It may carry the reservation's `inputsSha256`. It carries `archiveSha256` only when the delivered bytes are the portable archive.
+
+**Delivery owner**:
+The party responsible for a private account delivery. The upload goes through the delivery owner's route, and before the transfer the delivery owner establishes who can receive or use the archive.
+
+**Upload receipt**:
+The service's record of a private account delivery's upload. It keeps any revision identifier that only the service uses. It is separate from the delivery record, which takes the service's exact version readback.

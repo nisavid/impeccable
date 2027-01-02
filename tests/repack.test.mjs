@@ -6,9 +6,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { allocateVersion, selectRelease, reserveCandidate } from '../scripts/repack.mjs';
-import { jsonBytes } from '../scripts/lib/repack-package.mjs';
+import { allocateVersion, selectRelease, reserveCandidate, sha256 } from '../scripts/repack.mjs';
+import { buildCandidate, jsonBytes } from '../scripts/lib/repack-package.mjs';
 import { validateExposureRows } from '../scripts/lib/repack-version.mjs';
+import { fixture } from './lib/repack-fixture.mjs';
 
 test('allocates matching upstream version, then monotonic packaging and upstream corrections', () => {
   const inventory = { complete: true, records: [] };
@@ -37,6 +38,51 @@ test('allocation checks that a digest is a string and shows an unparsed version 
   const version = `private-${'9'.repeat(40)}`;
   assert.throws(() => allocateVersion('4.8.0', { complete: true, records: [{ version, archiveSha256: 'a'.repeat(64) }, { version, archiveSha256: 'b'.repeat(64) }] }), error => error.message === `Conflicting exposed version identity: private-${'9'.repeat(16)}...`);
   assert.throws(() => allocateVersion('4.8.0', { complete: true, records: [{ version }] }), error => error.message === `Invalid stable version: private-${'9'.repeat(16)}...`);
+});
+
+// Two deliveries of one reservation, as their inventory records: `archive`
+// delivered the portable archive and carries its digest, and `sibling` delivered
+// another output, such as the Claude package, and carries no archive digest.
+function siblingDeliveries(t) {
+  const input = fixture();
+  const directory = mkdtempSync(path.join(tmpdir(), 'impeccable-sibling-deliveries-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const request = { upstream: '4.8.0', inventory: { complete: true, records: [] }, binding: input.reservation.binding, directory };
+  const build = reservation => buildCandidate({ ...input, version: reservation.version, reservation });
+  const reservation = reserveCandidate(request);
+  const sibling = {
+    version: reservation.version,
+    reservationSha256: sha256(readFileSync(path.join(directory, `repack-v${reservation.version}.json`))),
+    inputsSha256: reservation.binding.inputsSha256,
+  };
+  const archive = { ...sibling, archiveSha256: sha256(build(reservation).archive) };
+  return { request, build, archive, sibling };
+}
+
+test('sibling deliveries of one reservation agree when only the archive record carries an archive digest', t => {
+  const { request, build, archive, sibling } = siblingDeliveries(t);
+  request.inventory.records = [archive, sibling];
+  assert.equal(allocateVersion('4.8.0', request.inventory), '4.8.1+from.4.8.0');
+  const next = reserveCandidate(request);
+  assert.equal(next.version, '4.8.1+from.4.8.0');
+  assert.equal(build(next).candidate.version, next.version);
+  validateExposureRows([archive, sibling], archive);
+});
+
+test('a sibling delivery that carries an archive digest of its own stops every tool', t => {
+  const { request, build, archive, sibling } = siblingDeliveries(t);
+  const records = [archive, { ...sibling, archiveSha256: 'f'.repeat(64) }];
+  request.inventory.records = [archive, sibling];
+  const next = reserveCandidate(request);
+  const retained = readdirSync(request.directory);
+  request.inventory.records = records;
+  const conflict = /Conflicting exposed version identity: 4\.8\.0$/;
+  assert.throws(() => allocateVersion('4.8.0', request.inventory), conflict);
+  assert.throws(() => reserveCandidate(request), conflict);
+  assert.deepEqual(readdirSync(request.directory), retained);
+  const exposureInventory = { complete: true, records };
+  assert.throws(() => build({ ...next, exposureInventory, exposureInventorySha256: sha256(jsonBytes(exposureInventory)) }), conflict);
+  assert.throws(() => validateExposureRows(records, archive), /Conflicting exposure at the reserved version: 4\.8\.0$/);
 });
 
 test('accepts only a boolean or absent advance flag', () => {
