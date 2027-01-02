@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "policySha256": "58922c975c62b3ada3bfff0bbc0b2618f11667e0cd872e985cc64d91fcc76984",
+  "policySha256": "270a5207d26189d578a4c9736293160cf5edd03616c12fb15b8e007802e0bfbd",
   "upstream": {
     "releaseId": 500214880,
     "tag": "skill-v4.13.22",
