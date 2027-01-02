@@ -100,6 +100,7 @@ export const SUITES = {
           'tests/motion-capture.test.mjs',
           'tests/vscode-extension.test.mjs',
           'tests/process-group.test.mjs',
+          'tests/smoke-provider-hooks.test.mjs',
           'tests/release.test.mjs',
           'tests/repack.test.mjs',
           'tests/repack-archive.test.mjs',

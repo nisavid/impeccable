@@ -3,40 +3,42 @@ import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-import { parseArgs } from './lib/cli-args.mjs';
+import { parseArgs } from 'node:util';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const prRoot = resolve(__dirname, '..');
 const defaultBundle = join(prRoot, 'dist', 'universal.zip');
 const defaultProviders = ['direct', 'claude', 'codex', 'cursor'];
 
-const args = parseArgs(process.argv.slice(2));
-if (args.help || args.h || !args.repo) {
-  const usage = [
-    'Usage: bun run smoke:hooks -- --repo <target-repo> [--bundle dist/universal.zip] [--providers direct,claude,codex,cursor]',
-    '',
-    'The target repo must be explicit so this local smoke does not depend on one contributor machine path.',
-  ].join('\n');
-  if (args.help || args.h) {
-    console.log(usage);
-    process.exit(0);
-  }
-  console.error(usage);
-  process.exit(1);
+const usage = [
+  'Usage: bun run smoke:hooks -- --repo <target-repo> [--bundle dist/universal.zip] [--providers direct,claude,codex,cursor]',
+  '',
+  'The target repo must be explicit so this local smoke does not depend on one contributor machine path.',
+  'Use a disposable clone of a repo you trust: its Impeccable install is replaced, its provider settings',
+  'and hook files can be rewritten or deleted, and its other hooks and settings still apply.',
+  'Your own provider settings, plugins and sign-ins are not used, so the provider checks need a key in',
+  'the environment: ANTHROPIC_API_KEY, CODEX_API_KEY, CURSOR_API_KEY.',
+].join('\n');
+const args = readArgs();
+if (args.help || !args.repo) {
+  (args.help ? console.log : console.error)(usage);
+  process.exit(args.help ? 0 : 1);
 }
 
-const targetRepo = resolve(legacySmokeArg(args.repo));
-const bundlePath = resolve(legacySmokeArg(args.bundle) || defaultBundle);
-const selectedProviders = (legacySmokeArg(args.providers) || defaultProviders.join(','))
+const targetRepo = readTargetRepo(args.repo);
+const bundlePath = resolve(args.bundle || defaultBundle);
+const selectedProviders = (args.providers || defaultProviders.join(','))
   .split(',')
   .map((provider) => provider.trim().toLowerCase())
   .filter(Boolean);
@@ -74,11 +76,14 @@ const results = [];
 const hookConfigFiles = ['.impeccable/config.json', '.impeccable/config.local.json'];
 const originalHookConfigFiles = new Map();
 
-function legacySmokeArg(value) {
-  // The retired local parser represented a bare flag as the string "true".
-  // Preserve that CLI/error behavior while sharing the repository parser.
-  return value === true ? 'true' : value;
-}
+// Child processes get this folder as their home, so they don't find the plugins,
+// marketplaces, caches and sign-ins under the user's own.
+const scratchDir = mkdtempSync(join(tmpdir(), 'impeccable-provider-smoke-'));
+const scratchHome = join(scratchDir, 'home');
+const scratchTmp = join(scratchDir, 'tmp');
+process.on('exit', () => rmSync(scratchDir, { recursive: true, force: true, maxRetries: 3 }));
+prepareScratchDir();
+const childEnv = isolatedEnv();
 
 main().catch((error) => {
   restoreHookConfigFiles();
@@ -91,7 +96,6 @@ main().catch((error) => {
 });
 
 async function main() {
-  assertPath(targetRepo, 'target repo');
   assertPath(bundlePath, 'universal bundle');
   snapshotHookConfigFiles();
   mkdirSync(smokeDir, { recursive: true });
@@ -99,7 +103,8 @@ async function main() {
 
   cleanSmokeArtifacts();
   await checked('fresh install/update', 'install shape', reinstallFresh);
-  checked('install shape', 'install shape', verifyInstallShape);
+  // Awaited, so that no provider client starts on a broken install.
+  await checked('install shape', 'install shape', verifyInstallShape);
 
   if (selectedProviders.includes('direct')) checked('direct script contracts', 'direct script failed', runDirectContractChecks);
   if (selectedProviders.some((provider) => ['claude', 'codex', 'cursor'].includes(provider))) {
@@ -123,6 +128,22 @@ async function main() {
   console.log(`Provider smoke passed. Summary: ${summaryPath}`);
 }
 
+function readArgs() {
+  try {
+    return parseArgs({
+      options: {
+        repo: { type: 'string' },
+        bundle: { type: 'string' },
+        providers: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    }).values;
+  } catch (error) {
+    console.error(`${error.message}\n\n${usage}`);
+    process.exit(1);
+  }
+}
+
 async function checked(name, classification, fn) {
   try {
     return await fn();
@@ -134,6 +155,140 @@ async function checked(name, classification, fn) {
 
 function assertPath(path, label) {
   if (!existsSync(path)) throw new Error(`${label} does not exist: ${path}`);
+}
+
+// For paths from realpathSync.native, which spells them as the disk does. The
+// plain one keeps what was typed, and macOS ignores case.
+function isInside(parent, path) {
+  return path === parent || path.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+// Ends the run, before anything is written, for a target in the wrong place or
+// with links that lead outside it. The target's own hooks and provider settings
+// are not checked: they still apply.
+function readTargetRepo(path) {
+  try {
+    assertPath(path, 'target repo');
+    const root = realpathSync.native(path);
+    assertOwnGitFolder(root);
+    assertApartFromUserFolders(root);
+    assertLinksStayInside(root);
+    return root;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
+function assertOwnGitFolder(root) {
+  const git = join(root, '.git');
+  // The installer walks up to the nearest .git, so a folder without its own
+  // would be installed into whichever repository surrounds it.
+  if (!existsSync(git)) throw new Error(`target repo is not the root of a git repository: ${root}`);
+  // In a linked worktree or submodule, the hook would add its ignore rules to
+  // another checkout's git folder.
+  if (!statSync(git).isDirectory()) {
+    throw new Error(`target repo is a linked worktree or submodule; use a clone: ${root}`);
+  }
+}
+
+function assertApartFromUserFolders(root) {
+  const clientDirs = [
+    ...['.claude', '.codex', '.cursor', '.agents'].map((name) => join(homedir(), name)),
+    process.env.CLAUDE_CONFIG_DIR,
+    process.env.CODEX_HOME,
+  ].filter(Boolean);
+  const real = (paths) => paths.filter((path) => existsSync(path)).map((path) => realpathSync.native(path));
+  const entries = (paths) => real(paths)
+    .filter((path) => statSync(path).isDirectory())
+    .flatMap((dir) => readdirSync(dir).map((name) => join(dir, name)));
+  // What is installed lives here; Codex clones marketplaces into .tmp. A repo
+  // elsewhere in a client's folder is fine: clients keep worktrees there.
+  const installDirs = clientDirs.flatMap((dir) => ['plugins', 'skills', '.tmp'].map((name) => join(dir, name)));
+  const installed = entries(installDirs);
+  // Any of these can be a link into a repo, such as one that holds the user's
+  // dotfiles.
+  const inUse = [homedir(), ...clientDirs, ...entries(clientDirs), ...installed, ...entries(installed)];
+  if (
+    real(inUse).some((path) => isInside(root, path))
+    || real(installDirs).some((dir) => isInside(dir, root))
+  ) {
+    throw new Error(`target repo overlaps your home folder or provider configuration: ${root}`);
+  }
+}
+
+// The whole tree, because the installer and the provider agents choose their
+// own paths in it.
+function assertLinksStayInside(root, dir = root) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) assertLinksStayInside(root, path);
+    else if (entry.isSymbolicLink() && (!existsSync(path) || !isInside(root, realpathSync.native(path)))) {
+      throw new Error(`target repo has a symbolic link that is broken or leads outside it: ${path}`);
+    }
+  }
+}
+
+function prepareScratchDir() {
+  const write = (rel, text) => {
+    const file = join(scratchHome, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  mkdirSync(scratchTmp);
+  mkdirSync(join(scratchHome, '.claude'), { recursive: true });
+  // Codex skips a project's hooks until its own config lists the project as trusted.
+  write('.codex/config.toml', `[projects.${JSON.stringify(targetRepo)}]\ntrust_level = "trusted"\n`);
+  // Cursor's sandbox confines shell commands, except that /tmp stays writable
+  // by default. The permissions approve what the smoke needs without --force.
+  write('.cursor/sandbox.json', JSON.stringify({ disableTmpWrite: true }));
+  write('.cursor/cli-config.json', JSON.stringify({
+    version: 1,
+    editor: { vimMode: false },
+    permissions: { allow: ['Read(**)', 'Write(src/**)', `Shell(${providerSmoke.cursor.launcher})`], deny: [] },
+  }));
+}
+
+// An allowlist, so that no variable naming a config, data or cache folder can
+// point a child back at the user's own. The isolated home holds no sign-in, so
+// the variables that carry one pass through.
+function isolatedEnv() {
+  const env = {};
+  for (const name of [
+    'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ', 'USER', 'LOGNAME', 'SHELL',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+    'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+    'IMPECCABLE_BIN', 'IMPECCABLE_DOWNLOAD_BASE',
+    'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN',
+    'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN',
+    'CURSOR_API_KEY',
+  ]) {
+    if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  return {
+    ...env,
+    PATH: [
+      join(scratchHome, '.local', 'bin'),
+      join(homedir(), '.local', 'bin'),
+      // This Node's own npm and npx: a version manager's shims look for their
+      // tools under the home folder, which is empty here.
+      dirname(process.execPath),
+      process.env.PATH,
+      '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Codex.app/Contents/Resources',
+    ].filter(Boolean).join(':'),
+    HOME: scratchHome,
+    USERPROFILE: scratchHome,
+    TMPDIR: scratchTmp,
+    // On macOS, Claude Code uses /tmp whatever TMPDIR says.
+    CLAUDE_CODE_TMPDIR: scratchTmp,
+    CLAUDE_CONFIG_DIR: join(scratchHome, '.claude'),
+    CODEX_HOME: join(scratchHome, '.codex'),
+    // Overrides a cache set in the target's or the machine's npmrc.
+    npm_config_cache: join(scratchHome, '.npm'),
+    // Claude Code doesn't update itself, and it and the engine report no usage.
+    DISABLE_AUTOUPDATER: '1',
+    DO_NOT_TRACK: '1',
+  };
 }
 
 function record(name, pass, detail = '', classification = '') {
@@ -160,16 +315,9 @@ function run(cmd, cmdArgs, {
   timeoutMs = 10 * 60 * 1000,
   allowFailure = false,
 } = {}) {
-  const fallbackPath = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Codex.app/Contents/Resources';
-  const inheritedPath = process.env.PATH || fallbackPath;
-  const fullEnv = {
-    ...process.env,
-    PATH: `${join(homedir(), '.local', 'bin')}:${inheritedPath}:${fallbackPath}`,
-    ...env,
-  };
   const res = spawnSync(cmd, cmdArgs, {
     cwd,
-    env: fullEnv,
+    env: { ...childEnv, ...env },
     input,
     encoding: 'utf8',
     maxBuffer: 50 * 1024 * 1024,
@@ -201,36 +349,30 @@ function shellQuote(value) {
 
 async function reinstallFresh() {
   cleanInstalledImpeccable();
-  const packDir = makeTempDir('impeccable-provider-smoke-pack-');
-  const pack = run('npm', ['pack', '--pack-destination', packDir], {
+  // Without the pack scripts, which swap README.md in this checkout.
+  const pack = run('npm', ['pack', '--ignore-scripts', '--pack-destination', scratchTmp], {
     cwd: prRoot,
     logName: 'npm-pack.log',
     timeoutMs: 2 * 60 * 1000,
   });
   const packName = (pack.stdout || '').trim().split('\n').pop();
-  const tarball = join(packDir, packName);
+  const tarball = join(scratchTmp, packName);
   assertPath(tarball, 'local npm tarball');
 
   const env = { IMPECCABLE_BUNDLE_PATH: bundlePath };
-  run('npx', ['--yes', '--package', tarball, 'impeccable', 'skills', 'install', '-y', '--force', '--providers=claude,cursor,codex'], {
+  run('npx', ['--yes', '--package', tarball, 'impeccable', 'skills', 'install', '-y', '--force', '--project', '--providers=claude,cursor,codex'], {
     cwd: targetRepo,
     env,
     logName: 'skills-install.log',
     timeoutMs: 5 * 60 * 1000,
   });
-  run('npx', ['--yes', '--package', tarball, 'impeccable', 'skills', 'update', '-y'], {
+  run('npx', ['--yes', '--package', tarball, 'impeccable', 'skills', 'update', '-y', '--project', '--providers=claude,cursor,codex'], {
     cwd: targetRepo,
     env,
     logName: 'skills-update.log',
     timeoutMs: 5 * 60 * 1000,
   });
   record('fresh install/update', true, 'installed through local npx + IMPECCABLE_BUNDLE_PATH');
-}
-
-function makeTempDir(prefix) {
-  const dir = join(tmpdir(), `${prefix}${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
 }
 
 function cleanInstalledImpeccable() {
@@ -253,40 +395,6 @@ function cleanInstalledImpeccable() {
 
   for (const rel of ['.claude/settings.json', '.claude/settings.local.json', '.cursor/hooks.json', '.codex/hooks.json']) {
     stripManifest(rel);
-  }
-
-  run('claude', ['plugin', 'uninstall', 'impeccable@impeccable', '--scope', 'user'], {
-    cwd: targetRepo,
-    logName: 'claude-plugin-uninstall.log',
-    allowFailure: true,
-    timeoutMs: 60 * 1000,
-  });
-  run('claude', ['plugin', 'marketplace', 'remove', 'impeccable', '--scope', 'user'], {
-    cwd: targetRepo,
-    logName: 'claude-marketplace-remove.log',
-    allowFailure: true,
-    timeoutMs: 60 * 1000,
-  });
-  run('codex', ['plugin', 'remove', 'impeccable@impeccable'], {
-    cwd: targetRepo,
-    logName: 'codex-plugin-remove.log',
-    allowFailure: true,
-    timeoutMs: 60 * 1000,
-  });
-  run('codex', ['plugin', 'marketplace', 'remove', 'impeccable'], {
-    cwd: targetRepo,
-    logName: 'codex-marketplace-remove.log',
-    allowFailure: true,
-    timeoutMs: 60 * 1000,
-  });
-
-  for (const abs of [
-    join(homedir(), '.claude/plugins/cache/impeccable'),
-    join(homedir(), '.claude/plugins/data/impeccable-impeccable'),
-    join(homedir(), '.codex/plugins/cache/impeccable'),
-    join(homedir(), '.codex/plugins/data/impeccable-impeccable'),
-  ]) {
-    rmSync(abs, { recursive: true, force: true });
   }
 }
 
@@ -423,8 +531,7 @@ function verifyInstallShape() {
   if (findFiles(['.claude', '.cursor', '.agents'], 'hook-probe.mjs').length > 0) {
     throw new Error('hook-probe.mjs still exists in installed payloads');
   }
-  assertNoPluginInstall();
-  record('install shape', true, 'real hook manifests and payloads installed; no probe/plugin leftovers');
+  record('install shape', true, 'real hook manifests and payloads installed; no probe leftovers');
 }
 
 function readText(rel) {
@@ -452,21 +559,6 @@ function walk(dir, visit) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) walk(full, visit);
     else if (entry.isFile()) visit(full);
-  }
-}
-
-function assertNoPluginInstall() {
-  const claude = run('claude', ['plugin', 'list'], { allowFailure: true, logName: 'claude-plugin-list.log', timeoutMs: 60 * 1000 });
-  const codex = run('codex', ['plugin', 'list'], { allowFailure: true, logName: 'codex-plugin-list.log', timeoutMs: 60 * 1000 });
-  const codexMarket = run('codex', ['plugin', 'marketplace', 'list'], { allowFailure: true, logName: 'codex-marketplace-list.log', timeoutMs: 60 * 1000 });
-  for (const [name, text] of [
-    ['Claude plugin list', `${claude.stdout}\n${claude.stderr}`],
-    ['Codex plugin list', `${codex.stdout}\n${codex.stderr}`],
-    ['Codex marketplace list', `${codexMarket.stdout}\n${codexMarket.stderr}`],
-  ]) {
-    if (/impeccable@impeccable|Marketplace `impeccable`|impeccable-design-hook-impl/.test(text)) {
-      throw new Error(`${name} still contains Impeccable plugin install`);
-    }
   }
 }
 
@@ -620,7 +712,13 @@ function runProviderAgent(provider, prompt, {
   if (provider === 'claude') {
     return run('claude', [
       '-p',
-      '--setting-sources', 'project',
+      // The installer puts the hook in the local settings file.
+      '--setting-sources', 'project,local',
+      // The sandbox covers shell commands; the permission covers the file tools.
+      '--settings', JSON.stringify({
+        sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false },
+        permissions: { blockWritesOutsideWorkingDirectories: true },
+      }),
       '--permission-mode', 'acceptEdits',
       '--tools', claudeTools,
       '--allowedTools', claudeAllowedTools,
@@ -640,7 +738,9 @@ function runProviderAgent(provider, prompt, {
       'exec',
       '-C', targetRepo,
       '--dangerously-bypass-hook-trust',
-      '--dangerously-bypass-approvals-and-sandbox',
+      '--sandbox', 'workspace-write',
+      '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+      '-c', 'sandbox_workspace_write.writable_roots=[]',
       '--json',
       prompt,
     ], {
@@ -655,7 +755,7 @@ function runProviderAgent(provider, prompt, {
     if (!cursorReady) ensureCursorAgent();
     const res = run('agent', [
       '-p',
-      '--force',
+      '--sandbox', 'enabled',
       '--trust',
       '--workspace', targetRepo,
       '--output-format', 'stream-json',
@@ -670,7 +770,7 @@ function runProviderAgent(provider, prompt, {
     if (res.error || res.status !== 0) {
       const output = `${res.stdout}\n${res.stderr}\n${res.error?.message || ''}`;
       if (/Authentication required|agent login|CURSOR_API_KEY/i.test(output)) {
-        const err = new Error('Cursor CLI authentication required. Run `agent login` or set CURSOR_API_KEY, then rerun `bun run smoke:hooks -- --providers=cursor`.');
+        const err = new Error('Cursor CLI authentication required. Set CURSOR_API_KEY, then rerun `bun run smoke:hooks -- --repo <target-repo> --providers=cursor`.');
         err.classification = 'cursor auth required';
         throw err;
       }
@@ -737,7 +837,8 @@ function runClaudeProviderSmoke() {
     logName: 'claude-provider.log',
     claudeDebugLog: 'claude-debug.log',
     claudeTools: 'Read,Write,Edit',
-    claudeAllowedTools: 'Read Write Edit',
+    // acceptEdits approves writes in the target; approving them here would do so anywhere.
+    claudeAllowedTools: 'Read',
   });
   const evidence = `${res.stdout}\n${res.stderr}\n${readMaybe(join(smokeDir, 'claude.ndjson'))}\n${readMaybe(join(smokeDir, 'claude-debug.log'))}`;
   requireFile(providerSmoke.claude.fixture, 'Claude provider fixture');
