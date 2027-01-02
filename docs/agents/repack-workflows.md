@@ -4,9 +4,8 @@
 stable skill release that this fork hasn't republished. If a reviewed
 enrollment covers that release, it builds and validates a repack candidate.
 
-**The workflow does not run on a schedule, and it cannot publish yet.** Its
-schedule is commented out, and its publish job stops with an error before any
-write. See
+**The workflow runs only by hand, and it cannot publish yet.** Its schedule is
+commented out, and its publish job stops with an error before any write. See
 [Turn it on](#turn-it-on) for what each step still needs.
 
 **Even with every step there done, upstream releases will not flow through
@@ -63,8 +62,14 @@ repository private would end the free runners.
 
 ## Enrollment
 
-`repack-enrollment/` is not committed yet. It holds two files, and the pull
-request that adds or changes them is the enrollment's review:
+`repack-enrollment/` holds two files. `acceptance.json` names the upstream release
+that they enroll. The pull request that adds or changes them is the enrollment's
+review.
+
+An enrollment needs no upstream sync. The build takes upstream's signed archive
+and files from its release commit, not this fork's copy of them.
+
+The two files are:
 
 - `policy.json`, as the [repack procedure](../repack-procedure.md#enroll-the-supported-upstream-surface)
   defines it.
@@ -128,7 +133,7 @@ owner narrows them.
 **Manual checks**
 
 The workflow has been on `main` since [#58](https://github.com/nisavid/impeccable/pull/58) merged on 2026-12-31.
-Manual runs work only from there. Run it and read the result:
+Manual runs work only from `main`. Start one and read the result:
 
 ```sh
 gh workflow view repack-refresh.yml -R nisavid/impeccable
@@ -350,7 +355,7 @@ requests. The repository has no Actions secrets and no `release` environment.
 | `sync-generated-output.yml` | disabled | Keep disabled. It writes generated output for upstream's release branches. |
 | `release.yml`, `promote.yml` | active | Upstream's releases. They start only by hand and default to a dry run. Disabling both is recommended and is the owner's decision. |
 | CodeQL and Copilot review | active | Managed by GitHub. Keep. |
-| `repack-refresh.yml` | active | Added by [#58](https://github.com/nisavid/impeccable/pull/58), with its schedule off. The only workflow for repack releases. |
+| `repack-refresh.yml` | active | Keep. Added by [#58](https://github.com/nisavid/impeccable/pull/58). The only workflow for repack releases. It starts only by hand while its schedule is off. |
 
 To read the current states:
 
