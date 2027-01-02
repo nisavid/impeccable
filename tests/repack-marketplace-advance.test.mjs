@@ -25,8 +25,10 @@ const identities = {
   author: { name: 'Fixture Repack', email: 'repack@example.invalid', date: '2026-11-24T07:10:38-05:30' },
   committer: { name: 'Fixture Committer', email: 'committer@example.invalid', date: '2026-11-24T16:44:05+02:00' },
 };
-const commitObject = (git, repository, tree, parents, message) => git([`--git-dir=${repository}`, 'hash-object', '-t', 'commit', '-w', '--stdin'],
-  `tree ${tree}\n${parents.map(parent => `parent ${parent}\n`).join('')}author ${AUTHOR}\ncommitter ${COMMITTER}\n\n${message}`);
+const commitObject = (git, repository, tree, parents, message, headers = '') => git([`--git-dir=${repository}`, 'hash-object', '-t', 'commit', '-w', '--stdin'],
+  `tree ${tree}\n${parents.map(parent => `parent ${parent}\n`).join('')}author ${AUTHOR}\ncommitter ${COMMITTER}\n${headers}\n${message}`);
+// The shape of a signature header. Nothing here verifies it.
+const SIGNATURE = 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n fixture\n -----END PGP SIGNATURE-----\n';
 
 const UPSTREAM = { repository: 'pbakaus/impeccable', releaseId: 1, tag: 'skill-v4.10.0', tagObject: 'a'.repeat(40), assets: [] };
 
@@ -78,8 +80,9 @@ test('a branch cannot move to the next root snapshot, and fast-forwards to a com
 // it and then fails, `created` replaces fields of the commit it is asked to
 // create, `commits` replaces fields of a commit it reads, `trees` answers a
 // tree read with another tree's entries, `truncated` marks one tree's read as
-// truncated, `blobs` replaces fields of a blob it reads, and `race` and `overtake` move the
-// branch just before and just after the ref update.
+// truncated, `blobs` replaces fields of a blob it reads, `race` and `overtake` move the
+// branch just before and just after the ref update, and `during` moves it while
+// the tree of a commit is read, between the two ref reads of that readback.
 const fakeGh = dir => `#!${process.execPath}
 const fs=require('fs'), path=require('path'), {spawnSync}=require('child_process');
 const a=process.argv.slice(2), d=${JSON.stringify(dir)}, p=a[1]??'', piped=a[a.indexOf('--input')+1]==='-'&&a.includes('--input');
@@ -105,7 +108,7 @@ else if(at.startsWith('git/refs/')&&method==='PATCH') { const name='refs/'+rest(
   if(type(fields.sha)!=='commit'||('force' in fields&&typeof fields.force!=='boolean')) fail(422,'Validation Failed');
   const head=git(['rev-parse','--verify','-q',name]); if(!head.ok) fail(422,'Reference does not exist'); if(fields.force!==true&&!git(['merge-base','--is-ancestor',head.text,fields.sha]).ok) fail(422,'Update is not a fast forward');
   git(['update-ref',name,fields.sha]); if(fault.overtake) git(['update-ref',name,fault.overtake]); if(fault.lose) process.exit(1); out({ref:name,object:{type:'commit',sha:fields.sha}}); }
-else if(at.startsWith('git/trees/')&&method==='GET') { const id=rest('git/trees/'), r=git(['ls-tree',fault.trees?.[id]??id]); if(!r.ok) fail(404,'Not Found'); out({truncated:fault.truncated===id,tree:r.text.split('\\n').map(line=>{const [meta,name]=line.split('\\t'),[,kind,sha]=meta.split(' ');return {path:name,type:kind,sha};})}); }
+else if(at.startsWith('git/trees/')&&method==='GET') { const id=rest('git/trees/'); if(fault.during&&type(id)==='commit') git(['update-ref','refs/heads/marketplace',fault.during]); const r=git(['ls-tree',fault.trees?.[id]??id]); if(!r.ok) fail(404,'Not Found'); out({truncated:fault.truncated===id,tree:r.text.split('\\n').map(line=>{const [meta,name]=line.split('\\t'),[,kind,sha]=meta.split(' ');return {path:name,type:kind,sha};})}); }
 else if(at.startsWith('git/blobs/')&&method==='GET') { const id=rest('git/blobs/'), r=git(['cat-file','blob',id]); if(!r.ok) fail(404,'Not Found'); out({sha:id,encoding:'base64',content:r.raw.toString('base64').replace(/.{60}/g,'$&\\n'),...fault.blobs?.[id]}); }
 else if(at.startsWith('rules/branches/marketplace?')) paged(state.rules.map(type=>({type,ruleset_id:1})));
 else if(at.startsWith('releases?')) paged(state.releases);
@@ -151,10 +154,10 @@ function fork({ held = '4.10.0', next = '4.10.1+from.4.10.0', current: holds = {
   return { dir, git, hostedGit, gh, adapter, state, save, current, target, request, requestFor, qualified, boundary, run, calls, writes, refUpdates, isProvider, upload,
     snapshot: (version, options) => snapshot(git, local, version, options),
     commit: (tree, parents) => commitObject(git, hosted, tree, parents, 'other'),
-    // Another root commit with the target's tree, in the local objects that the
-    // candidate check reads.
-    otherTarget: () => {
-      const commit = commitObject(git, local, target.tree, [], 'other');
+    // Another commit with the target's tree, a root commit by default, in the
+    // local objects that the candidate check reads.
+    otherTarget: (parents = [], headers = '') => {
+      const commit = commitObject(git, local, target.tree, parents, 'other', headers);
       return { target: commit, expectedObjects: git([`--git-dir=${local}`, 'rev-list', '--objects', '--no-object-names', commit]).split('\n') };
     },
     head: () => { const refs = hostedGit(['for-each-ref', '--format=%(objectname)', REF]); return refs || null; },
@@ -234,11 +237,20 @@ test('the candidate read parses the commit that the snapshot writer writes', asy
 test('a refused advance sends no ref update and leaves the branch where it was', async () => {
   const expired = after => { let checks = 0; return () => { if (++checks > after) throw Error('observation evidence expired'); }; };
   const otherTree = f => f.commit(f.current.tree, []);
+  // Makes another commit the tagged and qualified snapshot.
+  const retarget = (f, parents, headers) => {
+    const other = f.otherTarget(parents, headers);
+    f.upload(other.target, 'refs/heads/other');
+    f.hostedGit(['update-ref', `refs/tags/${f.request.tag}`, other.target]);
+    Object.assign(f.request, other, { commit: other.target });
+  };
   for (const [name, { world, arrange = () => {}, options = () => ({}), commits = 0 }, stop] of [
     ['qualification missing', { options: () => ({ qualification: () => { throw Error('qualification evidence unavailable'); } }) }, 'qualification evidence unavailable'],
     ['target is another commit with the snapshot tree', { arrange: f => { const other = f.otherTarget(); f.upload(other.target, 'refs/heads/other'); Object.assign(f.request, other); } }, 'marketplace target differs from qualified snapshot'],
     ['qualification false', { options: f => ({ qualification: () => ({ ...f.qualified(f.request.commit), qualified: false }) }) }, 'qualification unavailable'],
     ['candidate catalog invalid', { world: { candidate: { name: 'impeccable' } } }, 'marketplace candidate verification unavailable'],
+    ['snapshot commit has a parent', { arrange: f => retarget(f, [f.current.commit]) }, 'snapshot commit unreadable'],
+    ['snapshot commit has a signature header', { arrange: f => retarget(f, [], SIGNATURE) }, 'snapshot commit unreadable'],
     ['reserved version below the held one', { world: { held: '4.11.0' } }, 'reserved version is not above the marketplace version'],
     ['reserved version at the held number', { world: { held: '4.10.1' } }, 'reserved version is not above the marketplace version'],
     ['head tree differs from its tag', { arrange: f => { const other = f.snapshot('4.10.0', { plugin: 'changed' }); f.upload(other.commit, 'refs/heads/other'); f.setHead(other.commit); f.request.previous = other.commit; } }, 'marketplace head differs from its tagged release'],
@@ -338,6 +350,7 @@ test('an update that lands and loses its response is accepted only once settled,
 test('after the branch moves, a head or hosted tree that differs from the advance stops the act', async () => {
   for (const [name, fault, stop] of [
     ['the head reads back as another commit', f => ({ overtake: f.commit(f.current.tree, [f.current.commit]) }), 'marketplace readback failed'],
+    ['the head moves while its tree is read', f => ({ during: f.commit(f.current.tree, [f.current.commit]) }), 'marketplace changed during readback'],
     ['the hosted tree has another catalog blob', f => f.otherEntries('.claude-plugin'), 'marketplace catalog readback failed'],
     ['the hosted tree has another plugin tree', f => f.otherEntries('plugins'), 'marketplace catalog readback failed'],
   ]) {
@@ -350,7 +363,7 @@ test('after the branch moves, a head or hosted tree that differs from the advanc
       assert.deepEqual(others, [], name);
       const { sha } = ghRequest(update.args).fields;
       assert.equal(f.hostedGit(['show', '-s', '--format=%T %P', sha]), `${f.target.tree} ${f.current.commit}`, name);
-      if (!f.state.faults.overtake) assert.equal(f.head(), sha, name);
+      assert.equal(f.head(), f.state.faults.overtake ?? f.state.faults.during ?? sha, name);
     } finally { f.remove(); }
   }
 });

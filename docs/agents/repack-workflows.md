@@ -105,9 +105,12 @@ without another downstream agent review of the copied payload. The ADR keeps
 launchers, hooks, agents, page scripts, other executables, and literal origins
 enrolled and reviewed.
 
-**Open prerequisite for unattended refreshes, with no ticket yet:** the owner
-chooses whether to keep a review for every release or to change the enrollment so
-that a release within the ADR's exception needs none.
+**Open prerequisite for unattended refreshes:**
+[#60](https://github.com/nisavid/impeccable/issues/60) covers the policy. Once
+it's built, a release that changes only copied content needs no change to the
+reviewed policy, unless it trips the skill file gate that #60 adds. A run would
+still hold that release, because `acceptance.json` names one release, and #60
+doesn't change that.
 
 ## Turn it on
 
@@ -122,7 +125,7 @@ prerequisites. None is fully met as of 2026-12-31:
 | Prerequisite | Current state |
 | --- | --- |
 | Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and so has [#56](https://github.com/nisavid/impeccable/pull/56), which also changed `scripts/repack.mjs` and shared modules, among them one that the publication scripts import. [#55](https://github.com/nisavid/impeccable/pull/55) and the advance route ([#30](https://github.com/nisavid/impeccable/issues/30)) have changed the publication scripts. No release has been qualified with the changed procedure, and the advance route has not been used on GitHub. [#58](https://github.com/nisavid/impeccable/pull/58) merged this workflow, and #10 stays open. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
-| Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags, and block deleting or force-pushing `marketplace`. The [publication commands](../repack-publication-commands.md) can advance `marketplace` by a fast-forward, but no release has used that route yet. It is part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
+| Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags, and block deleting or force-pushing `marketplace`. The [publication commands](../repack-publication-commands.md) can advance `marketplace` by a fast-forward. [#30](https://github.com/nisavid/impeccable/issues/30) added that route, and no release has used it yet. |
 | Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
 
 Hourly checks only read, so they would work without the last two. #10 makes no
