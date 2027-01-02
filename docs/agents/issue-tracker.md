@@ -113,7 +113,7 @@ explains these status rules. Where the two pages differ, this repository's
 page decides. Its claim lines and leases apply only in a repository whose own
 tracker page carries them.
 
-### Pass issue text through a file
+## Pass issue text through a file
 
 Write every title, body, and comment with your file tool, each to a new file
 at a path you choose in a folder of your own (`mktemp -d` makes one). Give the
@@ -123,19 +123,26 @@ and check that the file exists before you run the command. With `gh api`, pass
 a text field only as `-F <field>=@<file>`. This rule covers issues and pull
 requests, including `gh` commands without an example below.
 
+Name this repository in every command for its issues and pull requests: add
+`-R nisavid/impeccable` to `gh issue` and `gh pr` commands, and write
+`repos/nisavid/impeccable/...` with `gh api`, not `repos/{owner}/{repo}/...`.
+Without it, `gh` can pick upstream's repository.
+
 - **Create an issue:**
-  `gh issue create --title "$(cat <title-file>)" --body-file <body-file>`
-- **Comment on an issue:** `gh issue comment <number> --body-file <file>`
+  `gh issue create -R nisavid/impeccable --title "$(cat <title-file>)" --body-file <body-file>`
+- **Comment on an issue:**
+  `gh issue comment <number> -R nisavid/impeccable --body-file <file>`
 - **Close an issue:** post the explanation with
-  `gh issue comment <number> --body-file <file>`, then run
-  `gh issue close <number>`, or
-  `gh issue close <number> --reason "not planned"` to close as not planned. On
-  an already-closed issue, `gh issue close --comment` drops the comment and
-  still exits 0.
-- **Resolve a Wayfinder ticket:**
-  `gh issue comment <number> --body-file <answer-file>`, then append a context
-  pointer (gist and link) to the map's Decisions so far, then run
-  `gh issue close <number>`.
+  `gh issue comment <number> -R nisavid/impeccable --body-file <file>`, then
+  run `gh issue close <number> -R nisavid/impeccable`, or
+  `gh issue close <number> -R nisavid/impeccable --reason "not planned"` to
+  close as not planned. On an already-closed issue, `gh issue close --comment`
+  drops the comment and still exits 0.
+- **Resolve a Wayfinder ticket:** follow **Resolve** under
+  [Wayfinding operations](#wayfinding-operations). Post the answer with
+  `gh issue comment <number> -R nisavid/impeccable --body-file <answer-file>`,
+  then append a context pointer (gist and link) to the map's Decisions so far
+  and verify it, then run `gh issue close <number> -R nisavid/impeccable`.
 
 ## Pull requests as a triage surface
 
