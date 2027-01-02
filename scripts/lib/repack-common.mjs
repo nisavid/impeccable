@@ -35,13 +35,17 @@ export const REQUIRED_SKILL_FILES = ['SKILL.md', 'scripts/impeccable', 'scripts/
 export const inputsDigest = ({ pin, policy }) => hash(jsonBytes({ pin, policy }));
 
 // Defines the policy's `runtimeFiles` inventory: everything under scripts/ and
-// agents/ in the skill tree, plus executable extensions anywhere.
-export const isRuntimeFile = name => name.startsWith('scripts/') || name.startsWith('agents/') ||
-  /\.(?:js|mjs|cjs|sh|cmd|bat|ps1|py|rb|pl|wasm|exe|dll|so|dylib)$/.test(name);
+// agents/ in the skill tree, plus executable extensions anywhere. Folder names
+// and extensions match in any letter case.
+export const isRuntimeFile = name => /^(?:scripts|agents)\/|\.(?:js|mjs|cjs|sh|cmd|bat|ps1|py|rb|pl|wasm|exe|dll|so|dylib)$/i.test(name);
 
 // The skill files the capability gate binds: runtime files, and every other
 // file with an executable bit.
 export const isGatedFile = file => isRuntimeFile(file.name) || (file.mode & 0o111) !== 0;
+
+// A SKILL.md in any folder. A filesystem that ignores letter case finds it under
+// any spelling of the name.
+export const isSkillEntry = file => path.posix.basename(file.name).toLowerCase() === 'skill.md';
 
 export function requireSkillIdentity(skill) {
   const files = new Map(skill.map(file => [file.name, file]));
@@ -49,7 +53,7 @@ export function requireSkillIdentity(skill) {
   const frontmatter = /^---\r?\n([\s\S]*?)(?<=\n)---[ \t]*(?:\r?\n|$)/.exec(skillText)?.[1] ?? '';
   const names = [...frontmatter.matchAll(/^name:[ \t]*(.*)$/gm)];
   if (names.length !== 1 || names[0][1].trim() !== 'impeccable') fail('Unexpected upstream skill identity.');
-  if (skill.some(file => file.name !== 'SKILL.md' && file.name.endsWith('/SKILL.md'))) fail('Unexpected nested skill.');
+  if (skill.some(file => file.name !== 'SKILL.md' && isSkillEntry(file))) fail('Unexpected nested skill.');
 }
 
 export function validateSupportLinks(skill, files) {

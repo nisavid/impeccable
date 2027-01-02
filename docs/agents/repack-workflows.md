@@ -95,15 +95,17 @@ those of withdrawn or failed candidates. The run adds the tags itself. The file
 is public, so keep any version that must stay private out of it and ask the
 owner how to proceed.
 
-**Every new upstream release needs a new enrollment.** `acceptance.json` names one
-release, and `policy.json` pins the hash of every Claude source file, skill text
-included. Until the new enrollment merges, runs report `held`.
+**Every new upstream release needs a new enrollment,** because `acceptance.json`
+names one release. Until the new enrollment merges, runs report `held`.
+`policy.json` does not pin the copied skill text, so it can stay the same when a
+release changes only that text or the engine version.
 
-This is narrower than [ADR 0002](../adr/0002-release-qualification.md), which
-lets an unchanged, reviewed repacker publish a new verified upstream payload
-without another downstream agent review of the copied payload. The ADR keeps
-launchers, hooks, agents, page scripts, other executables, and literal origins
-enrolled and reviewed.
+Requiring an enrollment for every release is narrower than
+[ADR 0002](../adr/0002-release-qualification.md), which lets an unchanged,
+reviewed repacker publish a new verified upstream payload without another
+downstream agent review of the copied payload. The ADR keeps launchers, hooks,
+agents, page scripts, other executables, and literal origins enrolled and
+reviewed.
 
 **Open prerequisite for unattended refreshes:**
 [#60](https://github.com/nisavid/impeccable/issues/60) covers the policy. Once

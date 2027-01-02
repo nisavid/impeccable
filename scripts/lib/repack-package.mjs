@@ -3,7 +3,8 @@ import { readZip, writeZip, safePath } from './repack-zip.mjs';
 import { signaturePayload } from '../sign-bundle.mjs';
 import { allocateVersion, parseStableVersion } from './repack-version.mjs';
 import { checkedFile, digest, fail, FORK_REPOSITORY_URL, hash, inputsDigest, inventory, isGatedFile, isRuntimeFile, jsonBytes, REQUIRED_SKILL_FILES, requireSkillIdentity, same, validateSupportLinks } from './repack-common.mjs';
-import { buildClaudePackage } from './repack-claude.mjs';
+import { buildClaudePackage, SKILL_SOURCE_PREFIX } from './repack-claude.mjs';
+import { requireCopiedFileExtensions, requireFrontmatterKeys, requireNoLoadTimeCommands } from './repack-skill-gate.mjs';
 
 export { jsonBytes };
 function commit(value) {
@@ -11,7 +12,7 @@ function commit(value) {
 }
 
 // Every source-commit file is pinned as {path, mode, sha256}: the portable
-// supplemental files in the pin, and the Claude plugin inventory in the policy.
+// supplemental files in the pin, and the reviewed Claude files in the policy.
 export function sourcePins(pin, policy) {
   if (!Array.isArray(pin?.sourceFiles)) fail('Source-file inventory mismatch.');
   if (Object.hasOwn(policy ?? {}, 'claude') && !Array.isArray(policy.claude?.sourceFiles)) fail('Complete Claude enrollment required.');
@@ -24,6 +25,10 @@ export function sourcePins(pin, policy) {
     digest(record.sha256);
   }
   if (new Set(pins.map(record => record.path)).size !== pins.length) fail('Duplicate source pin.');
+  // An older policy pins the copied skill content. Ignoring those pins would let
+  // them look enforced, so the policy must drop them.
+  const copied = (policy?.claude?.sourceFiles ?? []).map(record => record.path).filter(path => path.startsWith(SKILL_SOURCE_PREFIX));
+  if (copied.length) fail(`Claude enrollment must not pin copied skill content; remove these entries from policy.claude.sourceFiles: ${copied.sort().join(', ')}`);
   return pins;
 }
 
@@ -31,6 +36,9 @@ export function verifyInputs({ universal, signature, sources, pin, policy, proce
   if (pin?.schema !== 1 || policy?.schema !== 1 || pin.repository !== policy.repository || pin.repository !== 'pbakaus/impeccable') fail('Unsupported publisher or input schema.');
   if (typeof policy.license !== 'string' || !policy.license || !/^[a-z0-9-]{1,64}$/.test(policy.keyId)) fail('Accepted license and signing identity are required.');
   parseStableVersion(pin.version);
+  // The upstream release whose text the last review read. The next review starts there.
+  if (typeof policy.reviewedUpstreamVersion !== 'string') fail('The policy must name the upstream version it was reviewed at, as reviewedUpstreamVersion.');
+  parseStableVersion(policy.reviewedUpstreamVersion);
   if (pin.tag !== `skill-v${pin.version}` || !Number.isSafeInteger(pin.releaseId) || pin.releaseId <= 0) fail('Pinned release tag or identity disagrees.');
   commit(pin.tagObject); commit(pin.commit); commit(procedureRevision);
   if (!Array.isArray(pin.assets) || pin.assets.length !== 2 || new Set(pin.assets.map(asset => asset.id)).size !== 2) fail('Expected exact signed asset inventory.');
@@ -147,10 +155,12 @@ function validateSkill(skill, policy) {
   if (![policy.requiredSkillFiles, policy.executableFiles, policy.runtimeFiles, policy.runtimeOrigins].every(Array.isArray)) fail('Complete upstream capability enrollment required.');
   for (const name of [...REQUIRED_SKILL_FILES, ...policy.requiredSkillFiles]) checkedFile(files, safePath(name));
   requireSkillIdentity(skill);
+  requireFrontmatterKeys(skill, policy.skillFrontmatterKeys, 'Codex');
   const executables = skill.filter(file => file.mode & 0o111).map(file => file.name).sort();
   same(executables, [...policy.executableFiles].sort(), 'Upstream executable inventory changed; review capabilities.');
   const runtime = skill.filter(file => isRuntimeFile(file.name));
   same(runtime.map(file => file.name).sort(), [...policy.runtimeFiles].sort(), 'Upstream runtime-file inventory changed; review capabilities.');
+  requireCopiedFileExtensions(skill, policy.copiedFileExtensions, 'Codex');
   // The origin scan covers runtime files plus every executable, and the
   // content baseline covers the same files except the engine identity files,
   // so an enrolled executable outside the runtime paths cannot change bytes
@@ -206,6 +216,7 @@ function assembleCandidate(input) {
   payload.push({ name: 'assets/icon.png', mode: 0o644, bytes: checkedFile(sourceMap, 'scripts/lib/assets/plugin-icon.png').bytes });
   for (const license of policy.licenseFiles) payload.push({ ...checkedFile(sourceMap, license.name) });
   for (const [name, value] of [['plugin.json', root], ['.codex-plugin/plugin.json', overlay], ['hooks/hooks.json', hooks]]) payload.push({ name, mode: 0o644, bytes: jsonBytes(value) });
+  requireNoLoadTimeCommands(payload, 'Codex');
   const allocation = reservation && { version, upstream: pin.version, advance: reservation.advance ?? false, exposureInventorySha256: reservation.exposureInventorySha256, exposedVersions: [...new Set(reservation.exposureInventory.records.map(record => record.version))].sort() };
   const reservationSha256 = reservation && hash(jsonBytes(reservation));
   const provenance = { schema: 1, upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: hash(jsonBytes(policy)), signature, capabilities, observedEngine, transformations: [
@@ -216,7 +227,7 @@ function assembleCandidate(input) {
   ], inputMapping: skill.map(file => ({ source: `${policy.skillPrefix}${file.name}`, destination: `skills/impeccable/${file.name}`, mode: file.mode, sha256: hash(file.bytes) })), inventory: inventory(payload) };
   payload.push({ name: 'RELEASE.json', mode: 0o644, bytes: jsonBytes(provenance) });
   const claude = claudePins && buildClaudePackage({
-    archive, codexSkill: skill, policy, pins: claudePins, pluginListing: input.pluginListing, sourceMap, manifest, version,
+    archive, codexSkill: skill, policy, pins: claudePins, pluginListing: input.pluginListing, pluginFiles: input.pluginFiles, sourceMap, manifest, version,
     provenance: { upstream: pin, procedureRevision, reservationSha256, allocation, policySha256: provenance.policySha256, signature, capabilities, observedEngine },
   });
   const bytes = writeZip(payload);
@@ -224,7 +235,7 @@ function assembleCandidate(input) {
   const candidate = { schema: 1, version, tag: `repack-v${version}`, qualification: 'required', upstream: pin, procedureRevision, reservationSha256, policySha256: provenance.policySha256, observedEngine, archive: { name: `impeccable-${version}.zip`, size: bytes.length, sha256: hash(bytes) }, inventory: inventory(payload), marketplaceCatalogSha256: hash(jsonBytes(catalog)), checks: { signature, payloadFidelity: true, archiveStructure: true }, limits: ['The caller verifies the executing procedure revision. The repacker compares the supplied revision with the reservation.', 'Source supplemental hashes identify inputs but do not independently authenticate their publisher.', 'Runtime-origin inventory recognizes literal http(s) origins only; dynamic behavior requires reviewed enrollment and runtime qualification.', 'Relative-link validation checks inline angle-bracket destinations and bare destinations with balanced parentheses. It allows surrounding whitespace and optional quoted titles and skips code spans and line-leading fences. Client discovery, hook delivery, engine execution, and synchronization require separate observations.', `The engine is upstream's. The signed archive names version ${observedEngine.version} and a checksum for each platform asset. The build checks that these records are well formed, name one version, and cover every required platform. The fork does not review the engine's behavior.`] };
   if (claude) {
     candidate.claude = claude.record;
-    candidate.limits.push('The Claude tree equals the pinned upstream plugin inventory; files that differ from the signed archive come from the source commit, whose hashes identify inputs and do not authenticate their publisher. Client loading, hook delivery, and the local commit require separate observations.');
+    candidate.limits.push('No Claude skill or agent byte comes from the source commit: each file is the signed copy, rewritten for the plugin where it is markdown that names a script path. The Claude hooks file comes from the source commit, whose hashes identify inputs and do not authenticate their publisher. Client loading, hook delivery, and the local commit require separate observations.');
   }
   return { archive: bytes, payload: readZip(bytes), catalog, candidate, ...(claude && { claude: { files: claude.files, catalog: claude.catalog } }) };
 }
