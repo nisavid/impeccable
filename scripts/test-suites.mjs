@@ -107,6 +107,7 @@ export const SUITES = {
           'tests/repack-claude.test.mjs',
           'tests/repack-git-commit.test.mjs',
           'tests/repack-check.test.mjs',
+          'tests/repack-ci-workflow.test.mjs',
           'tests/repack-bounded-file.test.mjs',
           'tests/repack-exposure-packet.test.mjs',
           'tests/repack-first-release-dispatch.test.mjs',
