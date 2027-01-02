@@ -7710,3 +7710,7 @@ Per Paul (Loop answer `01a259a1-5c32-7b0d-b099-79f73ec13238`), customer-facing m
 ## Recorded 2026-12-10: `loop connect --upgrade` wires Claude Code's user-level `SessionStart` hook
 
 Because Claude Code is now strictly hook-only for How we build and Loop lines, `spec(io, &target, helper)` includes the standalone `SessionStart` hook (`IMPECCABLE_HOOK_HARNESS=claude '<launcher>' hook`, timeout 5) in `settings.json` alongside Loop's hooks and `#2010`'s `PostToolUse` (`Bash`) `designer-hook`. `loop-connect-upgrade-json` was re-recorded from the binary and reviewed line by line: stdout, stderr, exit code, and `.oracle-home/.claude-other/settings.json` are byte-identical, and `.oracle-home/.claude/settings.json` adds only those two entries.
+
+## Recorded 2026-12-31: `detect --write` replaces each file it changes
+
+`detect --fix --write` writes a temporary file beside the source and moves it over the source, so the usage text no longer says `in place`. `detect-help`: the `--write` line reads `With --fix: apply the fixes, replacing each changed file`. Nothing else moved.

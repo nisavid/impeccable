@@ -17,6 +17,7 @@
 //! Defaults to dry-run (prints unified diffs to stdout and a summary to stderr;
 //! never mutates files unless `--write` is explicitly passed).
 
+mod access_acl;
 pub mod css_spans;
 pub mod edit;
 pub mod guards;
@@ -39,7 +40,9 @@ use impeccable_html::cascade::{build_static_style_map, collect_static_css_text};
 use impeccable_html::dom::StaticDocument;
 use impeccable_html::{DesignSystemHook, DetectDesignSystemHook};
 use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const SUPPORTED_EXTS: &[&str] = &["html", "htm", "css", "jsx", "tsx", "vue", "svelte"];
 
@@ -691,7 +694,20 @@ struct HtmlCrossFileInfo {
     primary_rule: String,
 }
 
+/// One scanned file: the text its rewrite was computed from, and the result.
+struct FileResult {
+    path: PathBuf,
+    orig: String,
+    rewritten: String,
+    outcome: FileOutcome,
+}
+
 pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
+    apply_run(plan_run(opts)?, opts.write)
+}
+
+/// Read every target and compute its rewrite without writing anything.
+fn plan_run(opts: &DistillOptions) -> Result<Vec<Option<FileResult>>, String> {
     let mut detect_ctx = DetectContext::from_options(opts);
     let mut files_to_scan: Vec<PathBuf> = Vec::new();
     if opts.changed {
@@ -764,13 +780,6 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
 
     // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
     let linked_css = build_linked_css_index(&files_to_scan, &mut detect_ctx);
-
-    struct FileResult {
-        path: PathBuf,
-        orig: String,
-        rewritten: String,
-        outcome: FileOutcome,
-    }
 
     let mut results: Vec<Option<FileResult>> = (0..files_to_scan.len()).map(|_| None).collect();
     let mut html_canon_to_idx: HashMap<PathBuf, usize> = HashMap::new();
@@ -948,16 +957,27 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
         }
     }
 
-    let mut outcomes = Vec::with_capacity(files_to_scan.len());
+    Ok(results)
+}
+
+/// Report the planned rewrites and, when `write` is set, save them.
+fn apply_run(results: Vec<Option<FileResult>>, write: bool) -> Result<RunOutcome, String> {
+    let mut outcomes = Vec::with_capacity(results.len());
     let mut summary = RunSummary {
-        files_scanned: files_to_scan.len(),
+        files_scanned: results.len(),
         ..Default::default()
     };
+    // The text this run last wrote to each file, by resolved path.
+    let mut written: HashMap<PathBuf, String> = HashMap::new();
 
-    for item in results.into_iter().flatten() {
-        if opts.write && item.outcome.changed {
-            std::fs::write(&item.path, &item.rewritten)
-                .map_err(|e| format!("cannot write {}: {e}", item.path.display()))?;
+    for mut item in results.into_iter().flatten() {
+        if write && item.outcome.changed {
+            let replaced =
+                replace_if_unchanged(&item.path, &item.orig, &item.rewritten, &mut written)
+                    .map_err(|e| format!("cannot write {}: {e}", item.path.display()))?;
+            if !replaced {
+                refuse_stale_write(&mut item.outcome);
+            }
         }
         if item.outcome.changed {
             summary.files_changed += 1;
@@ -974,10 +994,267 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     }
 
     Ok(RunOutcome {
-        dry_run: !opts.write,
+        dry_run: !write,
         files: outcomes,
         summary,
     })
+}
+
+/// Replace the text of `path` with `contents`, provided it still holds the text
+/// expected there: what `written` says this run last wrote to the file, or
+/// `orig`, the text read from it, if the run has not written it. Links can give
+/// one file several names, so `written` goes by the resolved path.
+///
+/// The new text goes to a temporary file beside the source, which takes the
+/// source's place only once it is completely written, so a failed write leaves
+/// the source as it was. Returns `false`, changing nothing, when the file was
+/// edited or removed.
+fn replace_if_unchanged(
+    path: &Path,
+    orig: &str,
+    contents: &str,
+    written: &mut HashMap<PathBuf, String>,
+) -> io::Result<bool> {
+    // Replace what a symlink points at, not the link itself.
+    let Some(target) = unless_removed(std::fs::canonicalize(path))? else {
+        return Ok(false);
+    };
+    let expected = written.get(&target).map_or(orig, String::as_str);
+    let replaced = replace_target(&target, expected, contents, || {})?;
+    if replaced {
+        written.insert(target, contents.to_string());
+    }
+    Ok(replaced)
+}
+
+/// The part of [`replace_if_unchanged`] that works on the resolved file.
+/// `before_compare` runs once the new text is written; tests use it to change
+/// the source at that moment.
+fn replace_target(
+    target: &Path,
+    expected: &str,
+    contents: &str,
+    before_compare: impl FnOnce(),
+) -> io::Result<bool> {
+    // A rename needs no permission on the file it replaces, so ask for write
+    // access first: a read-only source stays unwritten.
+    let opened = std::fs::OpenOptions::new().write(true).open(target);
+    let Some(source) = unless_removed(opened)? else {
+        return Ok(false);
+    };
+    let metadata = source.metadata()?;
+    let acl = access_acl::read(&source).map_err(acl_error)?;
+    drop(source);
+    let (temp_path, temp) = create_temp_beside(target)?;
+    let result = fill_temp(temp, &metadata, acl.as_deref(), contents).and_then(|()| {
+        before_compare();
+        // Compare last, to leave another writer as little time as possible.
+        let now = unless_removed(std::fs::read(target))?;
+        if now.as_deref() != Some(expected.as_bytes()) {
+            return Ok(false);
+        }
+        std::fs::rename(&temp_path, target)?;
+        Ok(true)
+    });
+    if !matches!(result, Ok(true)) {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    result
+}
+
+/// `None` when the file is no longer there.
+fn unless_removed<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Create a new, empty file in the directory of `target`, open to its owner
+/// alone. It never opens an existing file or follows an existing link.
+fn create_temp_beside(target: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = target.with_file_name(format!(".impeccable-fix-{}-{n}.tmp", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn acl_error(error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("cannot keep its access control list: {error}"),
+    )
+}
+
+/// A Linux user namespace shows every user or group it has no mapping for under
+/// one stand-in id. Where it also maps that id, giving a file the source's owner
+/// or group succeeds with an unrelated one, and the two still look alike.
+/// `kind` is `uid` or `gid`.
+#[cfg(unix)]
+fn may_be_stand_in(id: u32, kind: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let read = |path: String| std::fs::read_to_string(path).unwrap_or_default();
+        is_stand_in(
+            id,
+            &read(format!("/proc/sys/kernel/overflow{kind}")),
+            &read(format!("/proc/self/{kind}_map")),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (id, kind);
+        false
+    }
+}
+
+/// An id is real where every id maps to itself, as outside any user namespace.
+#[cfg(target_os = "linux")]
+fn is_stand_in(id: u32, overflow_id: &str, id_map: &str) -> bool {
+    // The kernel's default, should the setting be unreadable.
+    let overflow_id = overflow_id.trim().parse().unwrap_or(65534);
+    let every_id_is_itself = id_map.split_whitespace().eq(["0", "0", "4294967295"]);
+    id == overflow_id && !every_id_is_itself
+}
+
+/// The mode and the ACL grant access to the file's group, so a temporary file
+/// left in another group than the source's must not take its place.
+#[cfg(unix)]
+fn keep_group(
+    changed: io::Result<()>,
+    temp_gid: u32,
+    source_gid: u32,
+    stand_in: bool,
+) -> io::Result<()> {
+    let refusal = match changed {
+        // A group with no mapping in a user namespace cannot be given, and may
+        // show as the same stand-in id on both files.
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => e,
+        Err(e) if stand_in || temp_gid != source_gid => e,
+        Ok(()) if stand_in => io::Error::other("its id may stand for another group"),
+        Ok(()) if temp_gid != source_gid => io::Error::other("the change had no effect"),
+        _ => return Ok(()),
+    };
+    Err(io::Error::new(
+        refusal.kind(),
+        format!("cannot keep its group: {refusal}"),
+    ))
+}
+
+/// Some filesystems refuse any change of mode. That is harmless where the
+/// temporary file already has the source's.
+#[cfg(unix)]
+fn keep_mode(changed: io::Result<()>, temp_mode: u32, source_mode: u32) -> io::Result<()> {
+    match changed {
+        Err(e) if temp_mode & 0o777 != source_mode & 0o777 => Err(io::Error::new(
+            e.kind(),
+            format!("cannot keep its permissions: {e}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Give the temporary file the source's owner, group, access ACL, and
+/// permissions, then its new text.
+fn fill_temp(
+    mut temp: std::fs::File,
+    source: &std::fs::Metadata,
+    acl: Option<&[u8]>,
+    contents: &str,
+) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{fchown, MetadataExt};
+        // Only root may give a file away, so a refusal here is not an error.
+        // Under a stand-in id it would go to an unrelated user.
+        if !may_be_stand_in(source.uid(), "uid") {
+            let _ = fchown(&temp, Some(source.uid()), None);
+        }
+        let changed = fchown(&temp, None, Some(source.gid()));
+        let temp_gid = temp.metadata()?.gid();
+        let stand_in = may_be_stand_in(source.gid(), "gid");
+        keep_group(changed, temp_gid, source.gid(), stand_in)?;
+    }
+    // The ACL goes first. With one, the group bits of the mode are its mask, so
+    // the mode alone would grant the owning group that much until the ACL came.
+    access_acl::apply(&temp, acl).map_err(acl_error)?;
+    let changed = temp.set_permissions(source.permissions());
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::PermissionsExt;
+        let temp_mode = temp.metadata()?.permissions().mode();
+        keep_mode(changed, temp_mode, source.permissions().mode())
+    };
+    changed?;
+    temp.write_all(contents.as_bytes())?;
+    // Some filesystems report a full disk only when the data is flushed.
+    flush(&temp)
+}
+
+/// Flush the file to its disk. On Apple systems `sync_all` asks for a full
+/// flush of the drive (`F_FULLFSYNC`), which some filesystems, such as SMB
+/// shares, refuse. A plain `fsync` is the most those can do.
+fn flush(file: &std::fs::File) -> io::Result<()> {
+    let flushed = file.sync_all();
+    #[cfg(target_vendor = "apple")]
+    if flushed.as_ref().is_err_and(full_flush_is_unsupported) {
+        return plain_fsync(file);
+    }
+    flushed
+}
+
+/// Whether an Apple system's error means that the filesystem has no full flush,
+/// not that the flush failed.
+#[cfg(any(target_vendor = "apple", test))]
+fn full_flush_is_unsupported(error: &io::Error) -> bool {
+    // Apple's numbers; Linux gives them other meanings.
+    const ENOTTY: i32 = 25;
+    const ENOTSUP: i32 = 45;
+    matches!(error.raw_os_error(), Some(ENOTTY | ENOTSUP))
+}
+
+#[cfg(target_vendor = "apple")]
+fn plain_fsync(file: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // From the C library that `std` already links.
+    extern "C" {
+        fn fsync(fd: i32) -> i32;
+    }
+    loop {
+        // SAFETY: the descriptor stays open while `file` is borrowed.
+        if unsafe { fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Report a file that changed since it was read: none of its edits are applied.
+fn refuse_stale_write(outcome: &mut FileOutcome) {
+    outcome.changed = false;
+    outcome.diff.clear();
+    for edit in outcome.edits.drain(..) {
+        outcome.skipped.push(SkipRecord {
+            rule: edit.rule,
+            line: edit.line,
+            snippet: edit.detail,
+            reason: "changed-since-read".to_string(),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1721,7 +1998,7 @@ fn render_text_outcome(outcome: &RunOutcome, quiet: bool, io: &mut Io) {
         }
 
         if any_skipped {
-            io.err("SKIPPED (needs judgment or protected):\n");
+            io.err("SKIPPED (needs judgment, protected, or changed since read):\n");
             for f in &outcome.files {
                 for s in &f.skipped {
                     io.err(&format!(
@@ -1753,6 +2030,585 @@ mod tests {
 
     fn all_allowed_rules() -> HashSet<String> {
         ALLOWED_RULES.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// A page with one default-rule finding, so `--write` has something to save.
+    const GRID_PAGE: &str = "<!doctype html><html><head><style>\n.grid-bg {\n  position: absolute;\n  inset: 0;\n  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);\n  background-size: 36px 36px;\n}\n</style></head><body><header><div class=\"grid-bg\"></div><h1>Hello</h1></header></body></html>\n";
+
+    fn fresh_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("distill-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_options(dir: &Path) -> DistillOptions {
+        DistillOptions {
+            paths: vec![dir.to_path_buf()],
+            cwd: Some(dir.to_path_buf()),
+            write: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_file_changed_since_it_was_read_is_not_overwritten() {
+        let dir = fresh_dir("stale");
+        let edited = dir.join("edited.html");
+        let removed = dir.join("removed.html");
+        let untouched = dir.join("untouched.html");
+        for file in [&edited, &removed, &untouched] {
+            std::fs::write(file, GRID_PAGE).unwrap();
+        }
+
+        let planned = plan_run(&write_options(&dir)).unwrap();
+        let saved_meanwhile = GRID_PAGE.replace("Hello", "Saved while the fix ran");
+        std::fs::write(&edited, &saved_meanwhile).unwrap();
+        std::fs::remove_file(&removed).unwrap();
+        let outcome = apply_run(planned, true).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), saved_meanwhile);
+        assert!(!removed.exists(), "a removed file must not come back");
+        assert_eq!(file_names(&dir), ["edited.html", "untouched.html"]);
+        assert_ne!(std::fs::read_to_string(&untouched).unwrap(), GRID_PAGE);
+        assert_eq!(outcome.summary.files_changed, 1);
+        for file in &outcome.files {
+            if file.path.ends_with("untouched.html") {
+                continue;
+            }
+            assert!(!file.changed && file.edits.is_empty() && file.diff.is_empty());
+            assert!(!file.skipped.is_empty());
+            assert!(file.skipped.iter().all(|s| s.reason == "changed-since-read"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Runs itself again under a file-size limit, so that the write of a
+    /// rewritten source stops partway, as it would on a full disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_that_fails_partway_leaves_the_source_intact() {
+        const DIR_VAR: &str = "DISTILL_TEST_SIZE_LIMITED_DIR";
+        if let Some(dir) = std::env::var_os(DIR_VAR) {
+            let error = execute(&write_options(Path::new(&dir))).unwrap_err();
+            assert!(error.starts_with("cannot write "), "{error}");
+            return;
+        }
+
+        let dir = fresh_dir("partial");
+        let file = dir.join("page.html");
+        let original = format!("{GRID_PAGE}<!-- {} -->\n", "padding ".repeat(2048));
+        std::fs::write(&file, &original).unwrap();
+
+        // Ignoring SIGXFSZ turns the signal into a write error.
+        let child = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 4; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_write_that_fails_partway_leaves_the_source_intact"])
+            .env(DIR_VAR, &dir)
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && report.contains("1 passed"), "{report}");
+        assert!(
+            std::fs::read_to_string(&file).unwrap() == original,
+            "the failed write damaged the source"
+        );
+        assert_eq!(file_names(&dir), ["page.html"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_source_keeps_its_permissions_and_symlink() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = fresh_dir("replace");
+        let file = dir.join("page.html");
+        let link = dir.join("link.html");
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let before = std::fs::metadata(&file).unwrap().ino();
+
+        assert!(replace_if_unchanged(&link, "old", "new", &mut HashMap::new()).unwrap());
+
+        let after = std::fs::metadata(&file).unwrap().ino();
+        assert_ne!(after, before, "the source was rewritten in place");
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o640);
+        assert_eq!(file_names(&dir), ["link.html", "page.html"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The source is resolved first, so it can still disappear before it is
+    /// opened, or while its replacement is being written.
+    #[test]
+    fn a_source_removed_during_replacement_counts_as_changed() {
+        let dir = fresh_dir("removed");
+        let file = dir.join("page.html");
+
+        assert!(!replace_target(&file, "old", "new", || {}).unwrap());
+        assert!(file_names(&dir).is_empty());
+
+        std::fs::write(&file, "old").unwrap();
+        let remove = || std::fs::remove_file(&file).unwrap();
+        assert!(!replace_target(&file, "old", "new", remove).unwrap());
+        assert!(file_names(&dir).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_saved_while_the_replacement_is_written_is_kept() {
+        let dir = fresh_dir("edited-meanwhile");
+        let file = dir.join("page.html");
+        std::fs::write(&file, "old").unwrap();
+
+        let save = || std::fs::write(&file, "saved meanwhile").unwrap();
+        assert!(!replace_target(&file, "old", "new", save).unwrap());
+
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved meanwhile");
+        assert_eq!(file_names(&dir), ["page.html"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dark page with a glow in its own style, an overlay element that a
+    /// linked sheet draws, and a title that another linked sheet colours.
+    #[cfg(unix)]
+    const SHEETS_PAGE: &str = "<!doctype html><html><head><style>\nbody { background: #0b1020; color: #eeeeee; }\n.card { padding: 24px; border: 1px solid #ffffff; box-shadow: 0 0 40px rgba(99, 102, 241, 0.6); }\n</style><link rel=\"stylesheet\" href=\"style.css\"><link rel=\"stylesheet\" href=\"extra.css\"></head><body><header><div class=\"grid-bg\"></div><h1>Hello</h1></header><div class=\"card\"><p>One</p></div><h2 class=\"title\">Two</h2></body></html>\n";
+    #[cfg(unix)]
+    const GRID_SHEET: &str = ".grid-bg {\n  position: absolute;\n  inset: 0;\n  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);\n  background-size: 36px 36px;\n}\n";
+    #[cfg(unix)]
+    const TITLE_SHEET: &str = ".title { font-size: 48px; background: linear-gradient(90deg, #a5b4fc, #c7d2fe); -webkit-background-clip: text; background-clip: text; color: transparent; }\n";
+
+    /// Run `--write` on the tree that `build` makes under `dir`. The `files`
+    /// must end with the bytes that writing every planned rewrite in turn,
+    /// unchecked, gives them, and none may be reported as changed since read.
+    #[cfg(unix)]
+    fn assert_writes_as_unchecked(
+        dir: &Path,
+        files: &[&str],
+        build: impl Fn() -> DistillOptions,
+    ) -> RunOutcome {
+        let read = || -> Vec<String> {
+            let text = |f: &&str| std::fs::read_to_string(dir.join(f)).unwrap();
+            files.iter().map(text).collect()
+        };
+        for item in plan_run(&build()).unwrap().into_iter().flatten() {
+            if item.outcome.changed {
+                std::fs::write(&item.path, &item.rewritten).unwrap();
+            }
+        }
+        let unchecked = read();
+
+        let outcome = execute(&build()).unwrap();
+
+        assert_eq!(read(), unchecked);
+        let mut skipped = outcome.files.iter().flat_map(|f| &f.skipped);
+        assert!(skipped.all(|s| s.reason != "changed-since-read"));
+        outcome
+    }
+
+    /// How many of the names ending in `name` had a rewrite to write.
+    #[cfg(unix)]
+    fn names_changed(outcome: &RunOutcome, name: &str) -> usize {
+        let changed = |f: &&FileOutcome| f.changed && f.path.ends_with(name);
+        outcome.files.iter().filter(changed).count()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_named_by_a_link_and_by_its_path_gets_both_writes() {
+        const GLOW: &str = "body { background: #0b1020; color: #eeeeee; }\n.card { padding: 24px; border: 1px solid #ffffff; box-shadow: 0 0 40px rgba(99, 102, 241, 0.6); }\n</style>";
+        let page = GRID_PAGE.replace("</style>", GLOW).replace(
+            "</header>",
+            "</header><div class=\"card\"><p>One</p></div>",
+        );
+        // A waiver for one name makes the two rewrites differ.
+        for waived in ["link.html", "page.html"] {
+            let dir = fresh_dir("twice");
+            let build = || {
+                let dir = fresh_dir("twice");
+                waive_grid_in(&dir, waived);
+                std::fs::write(dir.join("page.html"), &page).unwrap();
+                std::os::unix::fs::symlink(dir.join("page.html"), dir.join("link.html")).unwrap();
+                let mut options = write_options(&dir);
+                options.paths = vec![dir.join("link.html"), dir.join("page.html")];
+                options
+            };
+
+            let outcome = assert_writes_as_unchecked(&dir, &["page.html"], build);
+
+            assert_eq!(names_changed(&outcome, ".html"), 2, "{waived}");
+            let edits: Vec<usize> = outcome.files.iter().map(|f| f.edits.len()).collect();
+            assert_ne!(edits[0], edits[1], "{waived}");
+            let link = std::fs::symlink_metadata(dir.join("link.html")).unwrap();
+            assert!(link.file_type().is_symlink());
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_with_a_waiver_and_an_ignored_sheet_gets_every_write() {
+        let dir = fresh_dir("linked-directory");
+        let build = || {
+            let dir = fresh_dir("linked-directory");
+            let waiver = r#"{"rule":"dark-glow","value":"*","files":["real/**"]}"#;
+            write_detector_config(
+                &dir,
+                &format!(r#"{{"ignoreFiles":["real/style.css"],"ignoreValues":[{waiver}]}}"#),
+            );
+            std::fs::create_dir(dir.join("real")).unwrap();
+            std::fs::write(dir.join("real/page.html"), SHEETS_PAGE).unwrap();
+            std::fs::write(dir.join("real/style.css"), TITLE_SHEET).unwrap();
+            std::fs::write(dir.join("real/extra.css"), GRID_SHEET).unwrap();
+            std::os::unix::fs::symlink(dir.join("real"), dir.join("a-link")).unwrap();
+            let mut options = write_options(&dir);
+            options.paths = vec![dir.join("a-link"), dir.join("real")];
+            options
+        };
+
+        let files = ["real/page.html", "real/style.css", "real/extra.css"];
+        let outcome = assert_writes_as_unchecked(&dir, &files, build);
+
+        assert_eq!(names_changed(&outcome, "page.html"), 2);
+        assert_eq!(names_changed(&outcome, "extra.css"), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_later_write_through_another_name_expects_what_the_run_wrote() {
+        let dir = fresh_dir("written");
+        let file = dir.join("page.html");
+        let link = dir.join("link.html");
+        std::fs::write(&file, "old").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let mut written = HashMap::new();
+        let mut replace = |path: &Path, text: &str| {
+            replace_if_unchanged(path, "old", text, &mut written).unwrap()
+        };
+
+        assert!(replace(&file, "first"));
+        assert!(replace(&link, "second"));
+        // Neither an outside edit nor the text first read passes for it.
+        for saved in ["saved meanwhile", "old"] {
+            std::fs::write(&file, saved).unwrap();
+            assert!(!replace(&link, "third"), "{saved}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An ACL in the kernel's attribute format: the owner and the named user may
+    /// read and write, and the owning group and others may not.
+    #[cfg(target_os = "linux")]
+    fn acl_for(named_user: u32) -> Vec<u8> {
+        const NO_ID: u32 = u32::MAX;
+        let entries: [(u16, u16, u32); 5] = [
+            (0x01, 6, NO_ID),      // owner
+            (0x02, 6, named_user), // named user
+            (0x04, 0, NO_ID),      // owning group
+            (0x10, 6, NO_ID),      // mask
+            (0x20, 0, NO_ID),      // others
+        ];
+        let mut value = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions, id) in entries {
+            value.extend(tag.to_le_bytes());
+            value.extend(permissions.to_le_bytes());
+            value.extend(id.to_le_bytes());
+        }
+        value
+    }
+
+    /// Set an ACL attribute, or report that this filesystem has no ACL support.
+    #[cfg(target_os = "linux")]
+    fn set_acl(path: &Path, name: &std::ffi::CStr, value: &[u8]) -> bool {
+        let file = std::fs::File::open(path).unwrap();
+        match access_acl::set(&file, name, value) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                eprintln!("skipped: no ACL support at {}", path.display());
+                false
+            }
+            Err(e) => panic!("cannot set an ACL on {}: {e}", path.display()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn access_acl_of(path: &Path) -> Option<Vec<u8>> {
+        access_acl::read(&std::fs::File::open(path).unwrap()).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacing_a_source_keeps_its_access_acl() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = fresh_dir("acl");
+        let file = dir.join("page.html");
+        std::fs::write(&file, "old").unwrap();
+        let acl = acl_for(std::fs::metadata(&file).unwrap().uid());
+
+        if set_acl(&file, access_acl::ACCESS, &acl) {
+            assert!(replace_if_unchanged(&file, "old", "new", &mut HashMap::new()).unwrap());
+
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+            assert_eq!(access_acl_of(&file), Some(acl));
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o660);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_source_without_an_acl_gets_none_from_its_directory() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = fresh_dir("default-acl");
+        let file = dir.join("page.html");
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let acl = acl_for(std::fs::metadata(&file).unwrap().uid());
+
+        if set_acl(&dir, c"system.posix_acl_default", &acl) {
+            assert!(replace_if_unchanged(&file, "old", "new", &mut HashMap::new()).unwrap());
+
+            assert_eq!(access_acl_of(&file), None);
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o640);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_acl_that_cannot_be_copied_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_dir("bad-acl");
+        let file = dir.join("page.html");
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let metadata = std::fs::metadata(&file).unwrap();
+        let (temp_path, temp) = create_temp_beside(&file).unwrap();
+
+        // `replace_target` renames only when this succeeds.
+        let error = fill_temp(temp, &metadata, Some(b"not an ACL"), "new").unwrap_err();
+
+        assert!(
+            error.to_string().starts_with("cannot keep its access control list"),
+            "{error}"
+        );
+        // The ACL comes before the mode, so the file has not been opened up.
+        let mode = std::fs::metadata(&temp_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn write_detector_config(dir: &Path, detector: &str) {
+        std::fs::create_dir_all(dir.join(".impeccable")).unwrap();
+        let config = format!(r#"{{"detector":{detector}}}"#);
+        std::fs::write(dir.join(".impeccable/config.json"), config).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn waive_grid_in(dir: &Path, glob: &str) {
+        let entry = format!(r#"{{"rule":"codex-grid-background","value":"*","files":["{glob}"]}}"#);
+        write_detector_config(dir, &format!(r#"{{"ignoreValues":[{entry}]}}"#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_is_open_to_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_dir("private");
+        let (path, _temp) = create_temp_beside(&dir.join("page.html")).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_must_take_the_group_of_its_source() {
+        use io::ErrorKind::{InvalidInput, PermissionDenied};
+        let failed = |kind| Err(io::Error::from(kind));
+        let assert_refused = |result: io::Result<()>| {
+            let error = result.unwrap_err().to_string();
+            assert!(error.starts_with("cannot keep its group"), "{error}");
+        };
+
+        assert!(keep_group(Ok(()), 1, 1, false).is_ok());
+        assert!(keep_group(failed(PermissionDenied), 1, 1, false).is_ok());
+        assert_refused(keep_group(failed(PermissionDenied), 1, 2, false));
+        assert_refused(keep_group(Ok(()), 1, 2, false));
+        assert_refused(keep_group(failed(InvalidInput), 65534, 65534, false));
+
+        assert_refused(keep_group(Ok(()), 65534, 65534, true));
+        assert_refused(keep_group(failed(PermissionDenied), 65534, 65534, true));
+        assert!(keep_group(Ok(()), 65534, 65534, false).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_overflow_id_is_real_only_under_the_identity_map() {
+        let identity = "         0          0 4294967295\n";
+        let rootless = "         0       1000          1\n         1     100000      65536\n";
+
+        assert!(!is_stand_in(65534, "65534\n", identity));
+        assert!(is_stand_in(65534, "65534\n", rootless));
+        assert!(!is_stand_in(1000, "65534\n", rootless));
+        assert!(is_stand_in(1234, "1234\n", rootless));
+        assert!(is_stand_in(65534, "", ""));
+
+        // Users map separately from groups, with an overflow id of their own.
+        let users = "         0       1000          1\n     65534     100000          1\n";
+        assert!(!is_stand_in(65534, "65534\n", identity));
+        assert!(is_stand_in(65534, "65534\n", users));
+        assert!(!is_stand_in(0, "65534\n", users));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_mode_change_is_an_error_only_if_the_mode_differs() {
+        let refused = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
+
+        assert!(keep_mode(Ok(()), 0o100600, 0o100644).is_ok());
+        assert!(keep_mode(refused(), 0o100644, 0o100644).is_ok());
+        let error = keep_mode(refused(), 0o100600, 0o100644).unwrap_err();
+        assert!(
+            error.to_string().starts_with("cannot keep its permissions"),
+            "{error}"
+        );
+    }
+
+    /// A pipe takes the text but cannot be flushed, so the only error left to
+    /// report is the one from the flush.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_flush_of_the_new_text_is_an_error() {
+        const EINVAL: i32 = 22;
+        let (_reader, writer) = io::pipe().unwrap();
+        let temp = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+        let source = temp.metadata().unwrap();
+
+        let error = fill_temp(temp, &source, None, "new").unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(EINVAL), "{error}");
+    }
+
+    #[test]
+    fn only_enotsup_and_enotty_mean_there_is_no_full_flush() {
+        let unsupported = |code| full_flush_is_unsupported(&io::Error::from_raw_os_error(code));
+
+        assert!(unsupported(45), "ENOTSUP");
+        assert!(unsupported(25), "ENOTTY");
+        for (code, name) in [(5, "EIO"), (9, "EBADF"), (22, "EINVAL"), (28, "ENOSPC"), (69, "EDQUOT")] {
+            assert!(!unsupported(code), "{name}");
+        }
+        assert!(!full_flush_is_unsupported(&io::ErrorKind::Unsupported.into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_error_stops_the_run_after_earlier_files_are_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_dir("write-error");
+        let first = dir.join("a.html");
+        let second = dir.join("b.html");
+        for file in [&first, &second] {
+            std::fs::write(file, GRID_PAGE).unwrap();
+        }
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Root writes read-only files anyway, so there is no error to provoke.
+        if std::fs::OpenOptions::new().write(true).open(&second).is_err() {
+            let (mut io, captured) = Io::captured("", dir.clone(), HashMap::new());
+            let args = ["--fix", "--write", "--json"].map(String::from);
+
+            let code = run_detect_fix(&args, &mut io);
+
+            assert_eq!(code, 1);
+            assert_ne!(std::fs::read_to_string(&first).unwrap(), GRID_PAGE);
+            assert_eq!(std::fs::read_to_string(&second).unwrap(), GRID_PAGE);
+            assert!(captured.stdout.borrow().is_empty());
+            let stderr = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
+            assert!(stderr.starts_with("Error: cannot write "), "{stderr}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_source_whose_group_cannot_be_given_is_an_error() {
+        use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+        let dir = fresh_dir("group");
+        let file = dir.join("page.html");
+        // `/` is in the group of root, which an ordinary user cannot give a file.
+        let source = std::fs::metadata("/").unwrap();
+        let (_, probe) = create_temp_beside(&file).unwrap();
+
+        if fchown(&probe, None, Some(source.gid())).is_ok() {
+            eprintln!("skipped: this user can give a file group {}", source.gid());
+        } else {
+            let (temp_path, temp) = create_temp_beside(&file).unwrap();
+
+            let error = fill_temp(temp, &source, None, "new").unwrap_err();
+
+            assert!(
+                error.to_string().starts_with("cannot keep its group"),
+                "{error}"
+            );
+            let mode = std::fs::metadata(&temp_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_only_source_is_not_replaced() {
+        let dir = fresh_dir("read-only");
+        let file = dir.join("page.html");
+        std::fs::write(&file, "old").unwrap();
+        let writable = std::fs::metadata(&file).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&file, read_only).unwrap();
+        // Root writes read-only files anyway, so there is nothing to check there.
+        if std::fs::OpenOptions::new().write(true).open(&file).is_err() {
+            assert!(replace_if_unchanged(&file, "old", "new", &mut HashMap::new()).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+            assert_eq!(file_names(&dir), ["page.html"]);
+        }
+        std::fs::set_permissions(&file, writable).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
