@@ -1,4 +1,4 @@
-/*! @duckduckgo/autoconsent 18.9.0, MPL-2.0 (https://mozilla.org/MPL/2.0/), https://github.com/duckduckgo/autoconsent (unmodified below the bridge) */
+/*! @duckduckgo/autoconsent 18.9.0, MPL-2.0 (https://mozilla.org/MPL/2.0/), https://github.com/duckduckgo/autoconsent (below the bridge, modified only in ACKNOWLEDGE_PATTERNS[0] to remove overlapping `des cookies`/`de cookies` alternations) */
 if (!globalThis.__impeccableConsent) {
 (function consentBridge(rules, config) {
   const w = globalThis;
@@ -1427,7 +1427,7 @@ if (!globalThis.__impeccableConsent) {
   var ACKNOWLEDGE_PATTERNS = [
     // close / dismiss the banner/dialog/message (multilingual). The negative lookahead avoids
     // accept/save phrases (e.g. "agree and close", "akkoord en sluiten", "speichern schließen").
-    /^(?!.*\b(accept\w*|accepter|accepteer|accepteren|agree|allow|akkoord|aanvaard\w*|zustimm\w*|annehm\w*|akzeptier\w*|aceptar|acepta|permit\w*|consent\w*|einverstanden|zezw\w*|zgadzam|zgoda|guardar|opslaan|enregistrer|speicher\w*|zapisz)\b)(x\s+|nee,?\s+)?(close|dismiss|schlie(ß|ss)en|sluiten|afsluiten|fermer|cerrar|tanca|beenden|masquer|zamknij|ukryj)( (this|the|ce|le|el|de|des|het|la|een)?\s*(banner|bandeau|banier|bar|dialog|dialogue|disclaimer|window|okno|melding|message|notification|informa\w*|notificaci\w*|cookie\w*|bannière|rgpd|gdpr|hier|des cookies|de cookies|x))*\.?\s*$/is,
+    /^(?!.*\b(accept\w*|accepter|accepteer|accepteren|agree|allow|akkoord|aanvaard\w*|zustimm\w*|annehm\w*|akzeptier\w*|aceptar|acepta|permit\w*|consent\w*|einverstanden|zezw\w*|zgadzam|zgoda|guardar|opslaan|enregistrer|speicher\w*|zapisz)\b)(x\s+|nee,?\s+)?(close|dismiss|schlie(ß|ss)en|sluiten|afsluiten|fermer|cerrar|tanca|beenden|masquer|zamknij|ukryj)( (this|the|ce|le|el|de|des|het|la|een)?\s*(banner|bandeau|banier|bar|dialog|dialogue|disclaimer|window|okno|melding|message|notification|informa\w*|notificaci\w*|cookie\w*|bannière|rgpd|gdpr|hier|x))*\.?\s*$/is,
     // "ok" / "okay" / "oké" (optionally followed by a short acknowledgement)
     /^(ok|okay|oké|okey|k)([ .!,]*)(got it|verstanden|compris|rozumiem|thanks|gracias|ik begrijp( dat| het)?|continue to website|pour moi|fermer)?[ .!]*$/is,
     // "understood" / "got it" / "that's ok" (multilingual)
