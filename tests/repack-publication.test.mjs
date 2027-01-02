@@ -52,7 +52,7 @@ function actRequest(dir, operation, { version, rows = () => [], at = observedAt 
   const inventory = Buffer.from(JSON.stringify({ schema: 1, candidate: ident.candidate, commit, objects }));
   const qualification = Buffer.from(JSON.stringify({ candidate: ident.candidate, qualified: true, snapshot: commit, archiveSha256: sha256(asset), releaseId: 123, assetId: 456 }));
   fs.writeFileSync(join(dir, 'boundary.json'), boundary); fs.writeFileSync(join(dir, 'objects.json'), inventory); fs.writeFileSync(join(dir, 'asset.zip'), asset); fs.writeFileSync(join(dir, 'qualification.json'), qualification);
-  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) }, qualification: { path: join(dir, 'qualification.json'), sha256: sha256(qualification) } };
+  const request = { ...exp, ...ident, repository: 'nisavid/impeccable', remote: 'https://github.com/nisavid/impeccable.git', objectDirectory: join(source, '.git/objects'), asset: join(dir, 'asset.zip'), boundary: { path: join(dir, 'boundary.json'), sha256: sha256(boundary) }, objectInventory: { path: join(dir, 'objects.json'), sha256: sha256(inventory) }, qualification: { path: join(dir, 'qualification.json'), sha256: sha256(qualification) }, ...(operation === 'marketplace' ? { previous: null } : {}) };
   const file = join(dir, 'request.json'); fs.writeFileSync(file, JSON.stringify(request));
   return { file, request };
 }
@@ -96,20 +96,6 @@ test('refuses a request that names no fork destination before any provider call'
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('emits an existing-marketplace planner request without authorizing removals', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'repack-plan-'));
-  try {
-    const request = join(dir, 'request.json');
-    fs.writeFileSync(request, JSON.stringify({ remote: 'origin', snapshot: 'a'.repeat(40), taskOwned: ['a'.repeat(40)] }));
-    const result = spawnSync(process.execPath, [program, 'plan-marketplace', request, ...approved(request)], { encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    const plan = JSON.parse(result.stdout);
-    assert.deepEqual(plan.removal_authorized_commits, []);
-    assert.equal(plan.explicit_destination.ref, 'refs/heads/marketplace');
-    assert.equal(plan.allow_create, false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('rejects an object inventory bound to a different candidate', () => {
   const dir = mkdtempSync(join(tmpdir(), 'repack-inventory-'));
   try {
@@ -126,24 +112,12 @@ test('rejects an object inventory bound to a different candidate', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('documented bound planner input reaches disabled guard without invoking planner', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'repack-doc-planner-'));
-  try {
-    const binding = Buffer.from(JSON.stringify({ profile: 'host-compatible', python: '/usr/bin/python3', pythonSha256: 'a'.repeat(64), scripts: '/fixture/scripts', files: {} }));
-    fs.writeFileSync(join(dir, 'binding.json'), binding); fs.writeFileSync(join(dir, 'planner-request.json'), '{}'); fs.writeFileSync(join(dir, 'issued.json'), '{}');
-    const request = { issuedManifest: join(dir, 'issued.json'), snapshotRepository: '/fixture/snapshot', plannerRequest: join(dir, 'planner-request.json'), versionkeepingBinding: { path: join(dir, 'binding.json'), sha256: crypto.createHash('sha256').update(binding).digest('hex') } };
-    fs.writeFileSync(join(dir, 'request.json'), JSON.stringify(request));
-    const result = spawnSync(process.execPath, [program, 'plan-versionkeeping', join(dir, 'request.json'), ...approved(join(dir, 'request.json'))], { encoding: 'utf8' });
-    assert.notEqual(result.status, 0); assert.match(result.stderr, /Existing-ref marketplace operations disabled/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('rejects duplicate keys in a planner input before producing a request', () => {
+test('rejects duplicate keys in a request', () => {
   const dir = mkdtempSync(join(tmpdir(), 'repack-duplicate-'));
   try {
     const file = join(dir, 'request.json');
-    fs.writeFileSync(file, `{"remote":"origin","remote":"other","snapshot":"${'a'.repeat(40)}","taskOwned":["${'a'.repeat(40)}"]}`);
-    const result = spawnSync(process.execPath, [program, 'plan-marketplace', file, ...approved(file)], { encoding: 'utf8' });
+    fs.writeFileSync(file, '{"previous":null,"previous":"other"}');
+    const result = spawnSync(process.execPath, [program, 'marketplace', file, ...approved(file)], { encoding: 'utf8' });
     assert.notEqual(result.status, 0); assert.match(result.stderr, /duplicate JSON key/); assert.equal(result.stdout, '');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -342,16 +316,37 @@ test('a conflicting exposure row stops a real act and its check before any adapt
   }
 });
 
-test('the existing-ref marketplace operations stop at the command line before any adapter exists', async () => {
+test('the command line refuses the deleted marketplace operations as unknown', async () => {
   const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
-  for (const operation of ['plan-versionkeeping', 'marketplace-reviewed', 'marketplace-recover']) {
-    const dir = mkdtempSync(join(tmpdir(), `repack-disabled-${operation}-`));
+  for (const operation of ['plan-marketplace', 'plan-versionkeeping', 'marketplace-reviewed', 'marketplace-recover']) {
+    const dir = mkdtempSync(join(tmpdir(), `repack-deleted-${operation}-`));
     try {
-      // A request complete enough for the first-release marketplace act.
+      // A request complete enough for the marketplace act.
       const { file } = actRequest(dir, 'marketplace');
-      await assert.rejects(runPublicationCli([operation, file, ...approved(file)], noAdapter), /Existing-ref marketplace operations disabled/, operation);
+      await assert.rejects(runPublicationCli([operation, file, ...approved(file)], noAdapter), error => error.message === 'Usage: repack-publication.mjs <check|tag|draft|publish|marketplace> <request.json> --request-sha256 <hex>', operation);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('an advance request names a full previous commit other than its target, for check and the act', async () => {
+  const { runPublicationCli } = await import('../scripts/repack-publication.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'repack-previous-'));
+  try {
+    const { file, request } = actRequest(dir, 'marketplace');
+    const put = previous => fs.writeFileSync(file, JSON.stringify({ ...request, target: request.commit, previous }));
+    for (const [previous, stop] of [[undefined, /^invalid previous/], ['', /^invalid previous/], ['b'.repeat(39), /^invalid previous/], ['repack-v4.9.0', /^invalid previous/], [false, /^invalid previous/], [request.commit, /^previous marketplace commit is the target$/]]) {
+      put(previous);
+      for (const operation of ['check', 'marketplace']) await assert.rejects(runPublicationCli([operation, file, ...approved(file)], noAdapter), error => stop.test(error.message), `${operation} ${previous}`);
+    }
+    for (const previous of [null, 'b'.repeat(40)]) {
+      put(previous);
+      const digest = approved(file)[1];
+      assert.deepEqual(await runPublicationCli(['check', file, '--request-sha256', digest], noAdapter), checked('marketplace', digest));
+      let seen;
+      await assert.rejects(runPublicationCli(['marketplace', file, '--request-sha256', digest], options => { seen = options.request.previous; throw Error('adapter reached'); }), /adapter reached/);
+      assert.equal(seen, previous);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('every act refuses observations older than the maximum age, and check reports the expiry', async () => {

@@ -5,7 +5,7 @@ import { isAbsolute, normalize } from 'node:path';
 // arrays are discarded. Other operations need no local object graph.
 export function bindObjectInventory(operation, request, inventory) {
   const { expectedObjects: _ignored, ...clean } = request;
-  if (!['tag', 'draft', 'marketplace', 'marketplace-reviewed'].includes(operation)) return clean;
+  if (!['tag', 'draft', 'marketplace'].includes(operation)) return clean;
   const path = request.objectDirectory;
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path) throw Error('invalid object directory');
   let stat; try { stat = lstatSync(path); } catch { throw Error('invalid object directory'); }

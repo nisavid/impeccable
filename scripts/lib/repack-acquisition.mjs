@@ -77,6 +77,13 @@ export async function readRef(request, repositoryApi, name) {
   return { sha: row.object.sha, type: row.object.type };
 }
 
+// Returns the ID of a commit's root tree.
+export async function readCommitTree(request, repositoryApi, commit) {
+  const row = await getJson(request, `${repositoryApi}/git/commits/${commit}`);
+  if (row?.sha !== commit || !objectId(row.tree?.sha)) throw new Error(`Invalid commit readback: ${commit}`);
+  return row.tree.sha;
+}
+
 async function downloadAsset(request, id) {
   let url = `${UPSTREAM_API}/releases/assets/${id}`;
   for (let hop = 0; ; hop++) {

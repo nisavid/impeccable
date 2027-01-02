@@ -28,6 +28,11 @@ function compare(a, b) {
   return 0;
 }
 
+// The allocator's order over reserved versions: the number alone decides.
+export function compareReservedVersions(a, b) {
+  return compare(numeric(a, REPACK_VERSION), numeric(b, REPACK_VERSION));
+}
+
 export function requireExposureInventory(inventory) {
   if (inventory?.complete !== true || !Array.isArray(inventory.records)) throw new Error('A complete exposure inventory is required.');
 }

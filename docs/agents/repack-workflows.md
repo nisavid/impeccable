@@ -16,8 +16,11 @@ unattended.** Each one waits for [its own reviewed enrollment](#enrollment).
 1. The `verify` job, with read-only access, lists every upstream release and
    selects the highest stable `skill-vX.Y.Z`.
 2. It reads this fork's `repack-v*` tags, releases, and `marketplace` branch.
-   The last qualified publication is the published release whose tag commit is
-   the `marketplace` commit.
+   The release record on `marketplace` names a version. The last qualified
+   publication is that version's published release, and its tag commit must have
+   the same tree as the `marketplace` commit. The two commits differ once the
+   branch has been [advanced](../adr/0005-marketplace-fast-forward.md). If
+   nothing matches, the run fails.
 3. If upstream still serves the files that publication used, the run ends with
    `no-change`.
 4. Otherwise it needs the [enrollment](#enrollment) for the selected release.
@@ -102,9 +105,12 @@ without another downstream agent review of the copied payload. The ADR keeps
 launchers, hooks, agents, page scripts, other executables, and literal origins
 enrolled and reviewed.
 
-**Open prerequisite for unattended refreshes, with no ticket yet:** the owner
-chooses whether to keep a review for every release or to change the enrollment so
-that a release within the ADR's exception needs none.
+**Open prerequisite for unattended refreshes:**
+[#60](https://github.com/nisavid/impeccable/issues/60) covers the policy. Once
+it's built, a release that changes only copied content needs no change to the
+reviewed policy, unless it trips the skill file gate that #60 adds. A run would
+still hold that release, because `acceptance.json` names one release, and #60
+doesn't change that.
 
 ## Turn it on
 
@@ -118,8 +124,8 @@ prerequisites. None is fully met as of 2026-12-31:
 
 | Prerequisite | Current state |
 | --- | --- |
-| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and no release has been qualified with it. This workflow is on `main` with its schedule off. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
-| Repository integration controls | Rulesets protect `main`, `marketplace`, and existing `repack-v*` tags. No reviewed command can advance `marketplace` yet; that is part of [#30](https://github.com/nisavid/impeccable/issues/30), which is open. |
+| Reviewed release procedure | The repacker ([#9](https://github.com/nisavid/impeccable/issues/9), [#12](https://github.com/nisavid/impeccable/issues/12)) and publication commands ([#15](https://github.com/nisavid/impeccable/issues/15)) were reviewed before 4.10.0 was published. [#51](https://github.com/nisavid/impeccable/pull/51) has since changed the procedure, and so has [#56](https://github.com/nisavid/impeccable/pull/56), which also changed `scripts/repack.mjs` and shared modules, among them one that the publication scripts import. [#55](https://github.com/nisavid/impeccable/pull/55) and the advance route ([#30](https://github.com/nisavid/impeccable/issues/30)) have changed the publication scripts. No release has been qualified with the changed procedure, and the advance route has not been used on GitHub. [#58](https://github.com/nisavid/impeccable/pull/58) merged this workflow, and #10 stays open. The next repack also waits for [#42](https://github.com/nisavid/impeccable/issues/42), the review of upstream's newer launcher. |
+| Repository integration controls | Rulesets protect `main` and existing `repack-v*` tags, and block deleting or force-pushing `marketplace`. The [publication commands](../repack-publication-commands.md) can advance `marketplace` by a fast-forward. [#30](https://github.com/nisavid/impeccable/issues/30) added that route, and no release has used it yet. |
 | Initial route qualification | Only the Claude Desktop local route is qualified, for 4.10.0 ([#14](https://github.com/nisavid/impeccable/issues/14)). Open: ChatGPT delivery ([#18](https://github.com/nisavid/impeccable/issues/18), awaiting ChatGPT access), the other consumer routes ([#11](https://github.com/nisavid/impeccable/issues/11)), and the Codex edition in Codex ([#31](https://github.com/nisavid/impeccable/issues/31)). |
 
 Hourly checks only read, so they would work without the last two. #10 makes no
@@ -129,6 +135,7 @@ owner narrows them.
 
 **Manual checks**
 
+The workflow has been on `main` since [#58](https://github.com/nisavid/impeccable/pull/58) merged on 2026-12-31.
 Manual runs work only from `main`. Start one and read the result:
 
 ```sh
@@ -168,8 +175,10 @@ Leave `REPACK_REFRESH_PUBLISH` unset until all of these are true:
 - An enrollment for the selected release is on `main`.
 - The publication commands accept a workflow's token. Today they require the
   maintainer's own `gh` login and an approved digest for each act.
-- [#30](https://github.com/nisavid/impeccable/issues/30) lets them advance the
-  existing `marketplace` branch.
+- The owner has decided that a workflow's token may advance `marketplace`.
+  The commands can advance it, but
+  [ADR 0005](../adr/0005-marketplace-fast-forward.md) keeps workflows off that
+  route until then.
 - The reviewed procedure says how a hosted run meets its approval, exposure, and
   qualification steps.
 - A reviewed pull request replaces the publish job's last step with those
@@ -182,8 +191,8 @@ gh variable set REPACK_REFRESH_PUBLISH -R nisavid/impeccable --body true
 ```
 
 The publish job's token can write repository contents. It can't bypass the
-rules on `main`, delete or force-push `marketplace`, or change an existing
-`repack-v*` tag. It can add commits to `marketplace`, and `contents: write`
+rules on `main`, change an existing `repack-v*` tag, or delete or force-push
+`marketplace`. It could still add commits to `marketplace`, and `contents: write`
 could also edit or delete a published release or its assets.
 
 ## Turn it off
@@ -215,12 +224,14 @@ release isn't on `marketplace`). Later runs hold until it is reconciled:
 
 1. Disable the workflow, and wait until no run is in progress.
 2. Read the tags, the releases with their asset digests, and the `marketplace`
-   commit:
+   commit. Then read the tree and parents of that commit and of the tag commits
+   you compare it with:
 
    ```sh
    gh api repos/nisavid/impeccable/git/matching-refs/tags/repack-v --jq '.[] | [.ref, .object.sha] | @tsv'
    gh api --paginate repos/nisavid/impeccable/releases --jq '.[] | [.id, .tag_name, .name, .draft, (.assets[] | .name, .digest)] | @tsv'
    gh api repos/nisavid/impeccable/git/ref/heads/marketplace --jq .object.sha
+   gh api 'repos/nisavid/impeccable/git/commits/<commit>' --jq '{tree: .tree.sha, parents: [.parents[].sha]}'
    ```
 
 3. Read the release record at the interrupted version's tag commit:
@@ -249,8 +260,10 @@ release isn't on `marketplace`). Later runs hold until it is reconciled:
    `untagged-` placeholder, and a run doesn't recognize such a release even if it
    is public.
 
-   If `marketplace` already advanced, its commit must be this tag commit. If it
-   didn't, its commit must be the tag commit of the previous published release.
+   If `marketplace` already advanced, its commit must have the same tree as this
+   tag commit, and its only parent must be the `previous` in the `marketplace`
+   request. If it didn't, its commit must have the same tree as the tag commit of
+   the previous published release. The commit IDs themselves can differ.
 
    Without the retained evidence, stop and ask the owner. Don't use the record of
    a hosted run instead. A run makes its own reservation, from an exposure list
@@ -272,9 +285,16 @@ release isn't on `marketplace`). Later runs hold until it is reconciled:
      [engine statement](../repack-procedure.md#reserve-one-version) to it and
      read it back. Qualify the draft. Then publish it. Each hosted write needs
      its own approval. The reason then becomes `marketplace-behind`.
-   - `marketplace-behind`: wait for
-     [#30](https://github.com/nisavid/impeccable/issues/30). The commands can only
-     create `marketplace`, and it already exists. Don't push to it by hand.
+   - `marketplace-behind`: run the `marketplace` command, with its own
+     approval. Set `previous` to the `head` kept with the records of the last
+     completed `marketplace` act, never to what the branch names now. For the
+     first advance, it is the commit that the first release put on the branch,
+     `2272c9838425c9e4fce9a763573a1d9294e4d4e0`: the branch `marketplace` and
+     the tag `repack-v4.10.0` both name it, so verify that with the reads in
+     step 2. If the branch names any other commit, or the record is missing,
+     stop and ask the owner. The one exception is the settled recovery that the
+     publication commands describe. If an earlier attempt was interrupted,
+     settle it first, as they describe. Don't push to the branch by hand.
 5. Once `marketplace` holds the release, enable the workflow and start a run.
    Confirm that `lastPublication.version` in its record is the recovered version
    and that `reason` is neither `release-unpublished` nor `marketplace-behind`.
@@ -338,7 +358,7 @@ requests. The repository has no Actions secrets and no `release` environment.
 | `sync-generated-output.yml` | disabled | Keep disabled. It writes generated output for upstream's release branches. |
 | `release.yml`, `promote.yml` | active | Upstream's releases. They start only by hand and default to a dry run. Disabling both is recommended and is the owner's decision. |
 | CodeQL and Copilot review | active | Managed by GitHub. Keep. |
-| `repack-refresh.yml` | active | Keep. The only workflow for repack releases. It starts only by hand while its schedule is off. |
+| `repack-refresh.yml` | active | Keep. Added by [#58](https://github.com/nisavid/impeccable/pull/58). The only workflow for repack releases. It starts only by hand while its schedule is off. |
 
 To read the current states:
 
