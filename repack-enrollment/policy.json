@@ -1,0 +1,572 @@
+{
+  "schema": 1,
+  "repository": "pbakaus/impeccable",
+  "keyId": "release-2026-09",
+  "publicKey": "7433133bb92da2c0da4186925f36dbd36219c11192451df56f25fd6a23dd7db9",
+  "license": "Apache-2.0",
+  "skillPrefix": ".codex/skills/impeccable/",
+  "projectSkillPath": ".codex/skills/impeccable",
+  "projectHooksPath": ".codex/hooks.json",
+  "hooks": {
+    "hooks": {
+      "PostToolUse": [
+        {
+          "matcher": "Edit|Write|apply_patch",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "[ ! -f \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook",
+              "commandWindows": "cmd /c if exist \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+              "timeout": 5,
+              "statusMessage": "Checking UI changes"
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "[ ! -f \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || \"${PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook",
+              "commandWindows": "cmd /c if exist \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+              "timeout": 30,
+              "statusMessage": "Design deep pass"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "licenseFiles": [
+    {
+      "name": "LICENSE",
+      "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"
+    },
+    {
+      "name": "NOTICE.md",
+      "sha256": "8c71f64b2cfcfedcb927ae7e3ef2220279f5c516611d3f5487b291add8cc1308"
+    }
+  ],
+  "requiredSkillFiles": [
+    "SKILL.md",
+    "scripts/VERSION",
+    "scripts/command-metadata.json",
+    "scripts/engine-checksums.txt",
+    "scripts/impeccable",
+    "scripts/impeccable.cmd"
+  ],
+  "executableFiles": [
+    "scripts/impeccable"
+  ],
+  "runtimeFiles": [
+    "agents/impeccable_asset_producer.toml",
+    "agents/impeccable_documenter.toml",
+    "agents/impeccable_finish_reviewer.toml",
+    "agents/impeccable_manual_edit_applier.toml",
+    "agents/impeccable_motion_reviewer.toml",
+    "agents/openai.yaml",
+    "scripts/VERSION",
+    "scripts/command-metadata.json",
+    "scripts/data/font-index-failures.json",
+    "scripts/data/font-index.json",
+    "scripts/engine-checksums.txt",
+    "scripts/impeccable",
+    "scripts/impeccable.cmd",
+    "scripts/live-browser-dom.js",
+    "scripts/live-browser-ignores.js",
+    "scripts/live-browser-session.js",
+    "scripts/live-browser.js",
+    "scripts/modern-screenshot.umd.js"
+  ],
+  "runtimeOrigins": [
+    "http://localhost",
+    "http://www.w3.org",
+    "https://github.com",
+    "https://impeccable.style",
+    "https://www.githubstatus.com"
+  ],
+  "runtimeBaseline": {
+    "capabilities": {
+      "hookExecution": "The Codex package's PostToolUse and Stop hooks run the launcher's hook verb with event JSON on stdin. Their guards, matchers, timeouts and status messages are upstream's, with paths moved to PLUGIN_ROOT. The Claude package ships upstream's hooks/hooks.json unchanged: SessionStart, PostToolUse (matcher Edit|Write) and Stop run the same verb under CLAUDE_PLUGIN_ROOT, behind a check that the launcher exists. Each handler also has an env field that sets IMPECCABLE_HOOK_HARNESS=vscode. Upstream put it there for VS Code, which loads the same file; Claude Code's documentation lists no such field. Each Claude command is written for two shells: a POSIX shell runs the sh launcher, and PowerShell runs impeccable.cmd. These hooks run automatically, with the environment that the harness supplies, and can lead the launcher to select, download and cache an engine, also at Claude session start. What the engine does in a hook can include scanning edited files, keeping session records, and printing messages for the agent. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete.",
+      "executableSelection": "The launchers use IMPECCABLE_BIN when it is set. Otherwise they look for an engine beside the launcher, in the user's Impeccable home, in the versioned cache and on PATH, and then download one. An IMPECCABLE_BIN that they do not accept, or that leads back to the same launcher, stops them with exit 127. They check the version of an engine beside the launcher or in the Impeccable home, and the checksum or its stamp for a cached one. An engine from PATH is accepted when it answers a probe, and it can be another version. IMPECCABLE_BIN is not checked for identity. In the Codex package the launcher also looks in the Impeccable home's codex-hooks folder, and can run node from PATH. The engine that is selected can run other programs. These can include a separately signed Pro build, an installed Chromium-based browser, git, Codex, and other impeccable programs that it finds. The engine checksums do not cover those programs. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete.",
+      "engineAcquisition": "When they find no engine, the launchers can download the version that the package's scripts/VERSION names from upstream's GitHub releases or from IMPECCABLE_DOWNLOAD_BASE. They check the file against the checksum list in the package before they run it, and a file that fails the check ends the launcher with exit 127. On Windows on ARM they can use the x64 file. Hooks can start a download. In the Codex package, when no engine can be had, the launcher can print a notice that tells the agent to read the project's design files directly, or that a command needs a local computer. The hook command that the launcher can offer in Codex runs upstream's CLI from npm, outside this pin, and that CLI can bring its own engine. What the engine acquires can include Pro builds from the account service, engine updates and, on macOS, upstream's Loop app, which it can install, replace and open. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete.",
+      "cacheMutation": "The launchers write engine files, staging downloads and verification stamps to the cache in the user's Impeccable home or IMPECCABLE_HOME, and can restore the executable bit on an engine beside them. Before a download they remove abandoned staging entries from that cache: the POSIX launcher removes old files whose process is gone, and the Windows launcher removes folders with the staging name that are at least two days old, at any depth under the cache's bin folder. In the Codex package the launcher can record that the user declined its hook offer, and can remove the codex-hooks folder. On Windows, a PATH match that is a .cmd or .bat file can receive changed arguments, because CALL reads percent signs again. The skill text has the agent write audit and critique reports, with metadata such as the page title and viewed URL, under the project's .impeccable folder. What the engine writes can include hook, session, account and Pro state; recorded consents and answers; caches for version checks, notices and image samples; screenshots, captures and reports; and copies of itself and small launch scripts under the Impeccable home. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete.",
+      "networkDestinations": "runtimeOrigins lists literal strings in the packaged files; it is not a list of allowed destinations. The launchers download from GitHub or IMPECCABLE_DOWNLOAD_BASE. They print https://www.githubstatus.com and https://impeccable.style in messages and do not contact them. The live page scripts talk to the local live server, and while they capture a page they can request its stylesheets, fonts and images, also from other origins. Speech input uses the browser's own recognition, which can rely on a remote service. The skill text has the agent use commands that reach upstream's services, and tells it to run some of them outside a sandbox. It also has the agent send image prompts, comp crops, and in some cases a screenshot of the user's existing page to an image tool or image API. After the user agrees to the Codex hook offer, npx contacts npm. The engine's own traffic can include: account sign-in; uploads of design files, critiques, page screenshots, records of accepted prototypes and machine setup status; public links to journeys; syncing of personal settings; Pro builds and licenses; rolls of visual directions, with the account's sign-in when there is one; catalog worlds; version checks; usage data; font downloads; image requests with the user's OpenAI key, to OpenAI or to OPENAI_BASE_URL; and design rounds sent to upstream's Loop and Studio. Commands can record the user's consent to uploads without a terminal, so an agent can run them. The engine can also open the user's browser at upstream's site, and pages that it loads in a browser can make requests of their own. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete.",
+      "browserLoopback": "The live page scripts change the page's DOM and styles, capture rendered page data, use localStorage and sessionStorage, and exchange requests and event streams with the live server on localhost, using a port and token that they receive at run time. They can keep that token in sessionStorage after the user exits live mode. While they capture a page they can request its resources from other origins. They offer the browser's speech recognition for voice input, subject to the browser's own permission and processing. They can mount a preview of a Vue component with the page's own app context and the component's state and props. A click in the page selects an element, and the user starts generation from the page. With the generate command, the agent names the element, and the page script selects it and starts generation. The skill text has the agent stop waiting after repeated timeouts while the live server, the page and the injected script stay up. In the Claude package, it has the agent run designer --wait in the background when the context command reports a Pro or Team plan, without telling it to ask first, and do what that command prints. It prefers browser_* MCP tools when they are present; it does not name their server, and we infer that upstream's own is meant. What the engine does here can include running local servers, connecting to upstream's Loop app, opening the user's default browser, driving headless Chrome or a similar browser for scans, measurements, screenshots and captures, measuring desktop apps through a local debugging port, and serving tools that act on the user's signed-in Chrome through upstream's extension. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete.",
+      "processAndFilesystemAuthority": "Hooks and skill commands run the launcher and the engine as the user, with the process, file, network and browser access that the harness allows. The launcher adds no sandbox. The runtime baseline binds the copied runtime files by content, and the engine checksums come from the signed archive. Of the agent definitions, the manual-edit applier's instructions limit edits to the repository root that it was given. The Claude motion reviewer declares Read, Bash, Glob and Grep, and the Claude finish reviewer disallows Write, Edit and NotebookEdit. The other agents have the tools that their harness allows. Instructions in an agent definition do not limit its tools. In the Codex package, on macOS and Windows, the launcher looks for a local Codex setup. When it finds one without Impeccable hooks in the user's or project's hooks.json, it has the agent offer to install them by running upstream's CLI with npx outside the sandbox, after the user says yes. It does not count this package's own hooks, so the result can be a second set. Declining stops the offer, not the other lines that the launcher adds. The launcher can also remove the hooks that the offer installed, and it edits what the context command prints. The skill text has the agent act on messages that the engine prints, which can offer or require an update, name a repair command, or stop new design work until the user updates. It has the agent run doctor --fix without asking for findings of the automatic kind. It has Codex run live mode's commands, the app's dev server and dependency installs outside the sandbox. It tells the agent to quote page, repository and user text as data; to pass the user's own words as a command argument when the user overrides a comp check; and, in the finish reviewer, to pass a seed reference from the project's contract to a command. Live mode requests can lead the agent to change or delete source. What the engine does with this access can include: editing the project's source, in live mode and with detect --fix --write; writing and replacing design files, captures and fonts in the project; installing and updating upstream's skill, agent and command files in project or user harness folders; installing and repairing hooks for several harnesses; changing user-level agent rule files and a Cursor rule in the repository; adding session hooks to Claude Code's user settings and to Codex's user-level hooks file, and marking the Codex one trusted; adding its MCP server to the user's agents, approving that server's tools in advance in some of them, and registering a browser extension host; starting background processes; writing copies of itself and running other impeccable programs that it finds; and printing instructions for the agent. Commands can record the user's consent to some of these without a terminal, so an agent can run them. This fork has not reviewed the engine, which it trusts as part of upstream's signed release, and this list is not complete."
+    },
+    "files": [
+      {
+        "path": "agents/impeccable_asset_producer.toml",
+        "sha256": "b562fc1e9b51a1d4ae605cab9f8875920042ecc8900c7c58479a79d849189f01"
+      },
+      {
+        "path": "agents/impeccable_documenter.toml",
+        "sha256": "4df1e09feae14414edb13c7c49b19b11861dbacba16426e93a828f700dfbada5"
+      },
+      {
+        "path": "agents/impeccable_finish_reviewer.toml",
+        "sha256": "0688c1c01766347d67037553d613076648dadca36e7b523f52e45fb260ace8a8"
+      },
+      {
+        "path": "agents/impeccable_manual_edit_applier.toml",
+        "sha256": "8e8b8ce35edcba399330cf3e902b2d7bf6b5023a1ef6c5d762c8dea2eae1fe4b"
+      },
+      {
+        "path": "agents/impeccable_motion_reviewer.toml",
+        "sha256": "0067e7d3c4f52e8ff51ec94b960e2bed3917facdefee1ff91a4f1471fbd158b8"
+      },
+      {
+        "path": "agents/openai.yaml",
+        "sha256": "ce9967ad70f99cf04456f3347c266723c2fbbb600267d10a822b7cd20562c321"
+      },
+      {
+        "path": "scripts/command-metadata.json",
+        "sha256": "c6dcbeed7f13152205ca022c8f24d08683770835083f0a7325261c1c2d5f215c"
+      },
+      {
+        "path": "scripts/data/font-index-failures.json",
+        "sha256": "835f19a0a3812f3652dd6979a2ce5597f654fd01f26e1b420b92d5f42b997ce4"
+      },
+      {
+        "path": "scripts/data/font-index.json",
+        "sha256": "47edbdfaf27073c47033d1ac7dfee881be49e2dcbda7671d1157300481dde6da"
+      },
+      {
+        "path": "scripts/impeccable",
+        "sha256": "302b7d6ffccfc3255d55edf2de7244d396432b7fec4f372fd30eb1fa22c7b613"
+      },
+      {
+        "path": "scripts/impeccable.cmd",
+        "sha256": "de93d9a23346f4bdfdda7f9fe553981895b2d28957d3cb124718c57fc0850861"
+      },
+      {
+        "path": "scripts/live-browser-dom.js",
+        "sha256": "4b379aff87ce0f485008a2b6a0dc711d00a869f5cf0ec2459279d6364fbf0c9e"
+      },
+      {
+        "path": "scripts/live-browser-ignores.js",
+        "sha256": "ba8905ab865fde5162e34fc17eb80eba26cc990b319b14a6eed6ca89fd491897"
+      },
+      {
+        "path": "scripts/live-browser-session.js",
+        "sha256": "e042339a54d4521fc47555b602013ed5b51410ec9d7d8878d99a526f5f237f68"
+      },
+      {
+        "path": "scripts/live-browser.js",
+        "sha256": "80edce2a2d4789c9f24e4bdd13c68b939ce436c997259f87a1abc61ffaa82013"
+      },
+      {
+        "path": "scripts/modern-screenshot.umd.js",
+        "sha256": "bb36665889124a0b6e15f16045265737449c3bdcf2712cdb08af3cfa01563e2b"
+      }
+    ]
+  },
+  "claude": {
+    "skillPrefix": ".claude/skills/impeccable/",
+    "agentsPrefix": ".claude/agents/",
+    "projectHooksPath": ".claude/settings.json",
+    "hooks": {
+      "hooks": {
+        "SessionStart": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "echo \\' >/dev/null; [ ! -f \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook # \\' | Out-Null; if (Test-Path -LiteralPath \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\") { & \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\" hook }",
+                "windows": "cmd /c if exist ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd hook",
+                "commandWindows": "cmd /c if exist \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+                "env": {
+                  "IMPECCABLE_HOOK_HARNESS": "vscode"
+                },
+                "timeout": 5,
+                "statusMessage": "Preparing build session"
+              }
+            ]
+          }
+        ],
+        "PostToolUse": [
+          {
+            "matcher": "Edit|Write",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "echo \\' >/dev/null; [ ! -f \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook # \\' | Out-Null; if (Test-Path -LiteralPath \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\") { & \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\" hook }",
+                "windows": "cmd /c if exist ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd hook",
+                "commandWindows": "cmd /c if exist \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+                "env": {
+                  "IMPECCABLE_HOOK_HARNESS": "vscode"
+                },
+                "timeout": 5,
+                "statusMessage": "Checking UI changes"
+              }
+            ]
+          }
+        ],
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "echo \\' >/dev/null; [ ! -f \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook # \\' | Out-Null; if (Test-Path -LiteralPath \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\") { & \"$env:CLAUDE_PLUGIN_ROOT\\skills\\impeccable\\scripts\\impeccable.cmd\" hook }",
+                "windows": "cmd /c if exist ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd ${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd hook",
+                "commandWindows": "cmd /c if exist \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" \"${CLAUDE_PLUGIN_ROOT}\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+                "env": {
+                  "IMPECCABLE_HOOK_HARNESS": "vscode"
+                },
+                "timeout": 30,
+                "statusMessage": "Design deep pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "sourceFiles": [
+      {
+        "path": "plugin/agents/impeccable-asset-producer.md",
+        "mode": 420,
+        "sha256": "149f8b127e52c402d11f2ff16b260ac3db7e958feaf3206019180236e7bad57e"
+      },
+      {
+        "path": "plugin/agents/impeccable-documenter.md",
+        "mode": 420,
+        "sha256": "7ee1d7ca89bff39beca45de80ec388dbaebe904a836f7f2c62de70d4ca707009"
+      },
+      {
+        "path": "plugin/agents/impeccable-finish-reviewer.md",
+        "mode": 420,
+        "sha256": "2ac34bc0806f167f7b0103a93b21b322e3e20ac7c0764a1473628d2cac61c426"
+      },
+      {
+        "path": "plugin/agents/impeccable-manual-edit-applier.md",
+        "mode": 420,
+        "sha256": "735e07db00ce1df5a23260b26b43980e1d452c6bf123afdbb37411a2da756a35"
+      },
+      {
+        "path": "plugin/agents/impeccable-motion-reviewer.md",
+        "mode": 420,
+        "sha256": "4f64705713e7fcde30f18ada24eece89a424df25e3f7d29b2231a31bb958d50c"
+      },
+      {
+        "path": "plugin/hooks/hooks.json",
+        "mode": 420,
+        "sha256": "74c8093b6a815b86392fce3697123fd443e2407c97bfde47603fdde8aecf9861"
+      },
+      {
+        "path": "plugin/skills/impeccable/SKILL.md",
+        "mode": 420,
+        "sha256": "e7afbe39bed0e5d87f75535c587a95086488a0064af54177fadbc3af25563c12"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/adapt.md",
+        "mode": 420,
+        "sha256": "ea9dfb9576f5f6566d488e3f2b9b3770e974e2b4b05d6e69724898f1e16845dd"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/adapt.native.md",
+        "mode": 420,
+        "sha256": "acbeecbcbf6558d438ed4aec6b85027d72587bf181b8ae12d4dfbe8dce62e9a5"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/android.md",
+        "mode": 420,
+        "sha256": "43780abcf10ac12a569d98001ae38af2b337727a0f7ce66268246ac1d54b5d34"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/animate.md",
+        "mode": 420,
+        "sha256": "fc2a6bc9956618698ea468244d6af39bc30037493f36af9136cf62aaa9cfcb92"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/audit.md",
+        "mode": 420,
+        "sha256": "f20235eb95370ee9a61011779c7dec6abe9dee2868b4f56f68f4a68f0fc9bcad"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/audit.native.md",
+        "mode": 420,
+        "sha256": "38759910f1a908ec41725d5a1b4fe56b3dd1b76863c28073afce9f0f2cf8967a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/bolder.md",
+        "mode": 420,
+        "sha256": "7c8a1bc801a49c2c2e51765bb663d5b8bc5b3cd0021876844a5ded9e07c780cc"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/clarify.md",
+        "mode": 420,
+        "sha256": "6c382f8283756e8a693d832b750f7e4cbff1ca5bdcc3825b2b4ef4da9f21876a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/colorize.md",
+        "mode": 420,
+        "sha256": "d1fbd55074abb2251bdaa03749d34acc42c38e46e47549f18f5848df57d43c42"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/component-review.md",
+        "mode": 420,
+        "sha256": "7780461422046ea2d7ae8b62558cbcb2a32a3c8160af8f1cb16f3c434abc00bc"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/craft-floor.md",
+        "mode": 420,
+        "sha256": "bec99599dca08d32171311d750fbeb665e50bdf4d6ef28298623f7881b4a8cd0"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/craft.md",
+        "mode": 420,
+        "sha256": "9205e222bc6565b37fb504ceec93233c2d2a456802b69d16e6b1c44723907c4c"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/critique-rubric.md",
+        "mode": 420,
+        "sha256": "ba070404e3f61c62b40c25a5d096b803825408de12a0fbb559b1587c89692866"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/critique.md",
+        "mode": 420,
+        "sha256": "7cbd9d5a8c9ec43abad78397dd9dad5be3b160864c624aa5e5b0dcb6f441dc2e"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/asset-producer.md",
+        "mode": 420,
+        "sha256": "d9e6cf59768bd442c43cd5e06823928ba8b9cc72b1fd19c86ccd80765549d119"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/documenter.md",
+        "mode": 420,
+        "sha256": "5a175082e1357b20cbf25c965e18b520700aa441d9fdb76757cc43fc590b9305"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/finish-reviewer.md",
+        "mode": 420,
+        "sha256": "905e318d3664baae7ac01afa8d52446e8e9aff92ed549a582cd71f6569411ae9"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/manual-edit-applier.md",
+        "mode": 420,
+        "sha256": "4e377450509b555420c94d7c63e4273c4cf304c8aa8825766d1c945e24f09a3a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/degraded/motion-reviewer.md",
+        "mode": 420,
+        "sha256": "363003cd992724abdec08c30d54e79e33829d1938b5f875a7770be98d15e043f"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/delight.md",
+        "mode": 420,
+        "sha256": "56500b1f9d2fcec8324d7f448d813048b5831a46d3feeb1055bd3eb17ec3660f"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/distill.md",
+        "mode": 420,
+        "sha256": "a5702d46b5a17a38c555044439c2e76585848ee8c5a74b8470fa5de06aaa03f8"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/doctor.md",
+        "mode": 420,
+        "sha256": "7a2a50c7006e69bf392ea8614b09343aad1ab76896007d13513853cedea87011"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/document.md",
+        "mode": 420,
+        "sha256": "282aefa610a07d1bdb0328e91d7c735ee1086453ec77bd984309f43b6788e8ff"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/extract.md",
+        "mode": 420,
+        "sha256": "29044a3df6598786b2f9023af89aa6683b9745b7cd9a0c89386da2d0e50e0166"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/generate.md",
+        "mode": 420,
+        "sha256": "8afed3e0fe8055555c4434624133adcd7f2b08f1756c45271cfd9eaba54b4a8b"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/harden.md",
+        "mode": 420,
+        "sha256": "865b1ddd58f96c2d1b90dcbb1109cd0e66183bfc3feccc9638ba5ba082e5dcab"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/hooks.md",
+        "mode": 420,
+        "sha256": "e4eff4bfefbc04844c39b3e1c8688b6bc290852e419c5a4a92f371d346a63377"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/init.md",
+        "mode": 420,
+        "sha256": "c21fbad192978ab7901187fbaa84deddbf6da06df04b8abb318a47fe398b2e91"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/ios.md",
+        "mode": 420,
+        "sha256": "40c87038b5f75147a5952a96237acf312a327bf70c1bcd8e0a5f064625ae9668"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/layout.md",
+        "mode": 420,
+        "sha256": "3a858ec08ada9c56d49ee7a46f1728bedf411cabbffa1cac417533e6224fba5d"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/live-setup.md",
+        "mode": 420,
+        "sha256": "fceb33b230981ccde3b65fbf56d25b9d7e01add2a94a2d1d66999c8f82a8802c"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/live.md",
+        "mode": 420,
+        "sha256": "978ea64fa85c87188f653323823d08a031a26aca98c4fc26de390ce65004e2ae"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/mode-operate.md",
+        "mode": 420,
+        "sha256": "7a52dd7a94ee75f6ae89542c86a1b6e1d306812b16e0d9dbf12d4acad44d148b"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/mode-persuade.md",
+        "mode": 420,
+        "sha256": "21e78c8a77badb3f83290cd4577ed3b24bd4dd3b57136d7da75733d4f3ee9ac0"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/mode-read.md",
+        "mode": 420,
+        "sha256": "a569989e6a3d6453b4c45e9474e162a15cc54e11732ac6baa7990a6e7cccc0b5"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/new-work-comp.md",
+        "mode": 420,
+        "sha256": "5f547867bfeeaddf3e077a1b851da69b0a9e3c8c8c4ce31a7d5620bc962a54db"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/new-work-world.md",
+        "mode": 420,
+        "sha256": "692f68c64964383f8fbb6b6d7d9c06e760cb0cec10f23455ff2ed06a3b18dd72"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/new-work.md",
+        "mode": 420,
+        "sha256": "beb7df7e028ec14eeec6abc55e6b801fc181c9848055dcba08f4185e6993a2f3"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/onboard.md",
+        "mode": 420,
+        "sha256": "9fa9e5cd55b00cc17ddf0d8053b8f238ad833d0d4527933257d9f1622833c8de"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/operate.md",
+        "mode": 420,
+        "sha256": "66db3c97508195074f8dbaee1bf964dc69424c99d3d0ac2b65bc8ceac966e37f"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/optimize.md",
+        "mode": 420,
+        "sha256": "7ecc07226fa99b198eba37ea57f3c3e2465a80cc65093f0098dc888f7ee27273"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/overdrive.md",
+        "mode": 420,
+        "sha256": "3dcde0d10ba7098b8fc10557663ec10af3505d72cb78282e9a9168ade0ef1009"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/polish.md",
+        "mode": 420,
+        "sha256": "d2c01f911955b8988b40f6d09f18b3cc52be8953cacfc031b8792cf0504ea5ea"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/quieter.md",
+        "mode": 420,
+        "sha256": "51592b206ae91048701d221391a1ecd9011c6a103ecf8f2c29d7c0896198ecf5"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/region-map.md",
+        "mode": 420,
+        "sha256": "5c0d1dca9ab72c3ae4a0ea728d6acecf8af980a5b7defa1c7a3924992b62f69a"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/routing.md",
+        "mode": 420,
+        "sha256": "8778973d7d48a1167cc285fd0bb36f49fecef3843f07f0e617b9588aa7329dbe"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/shape.md",
+        "mode": 420,
+        "sha256": "e037e5165c316255fde107dadfbdd34aaf9064941c751a066bf57014d48e2317"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/typeset.md",
+        "mode": 420,
+        "sha256": "d396acf7175988f5bad611eac7d99d0d7c64db061585fd2aab9310bad974a57b"
+      },
+      {
+        "path": "plugin/skills/impeccable/reference/visualize.md",
+        "mode": 420,
+        "sha256": "6a74c280102fef7b22f8764ae2afa604094a90fd49a698b56d726a5998ce7a80"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/VERSION",
+        "mode": 420,
+        "sha256": "ccb09fa5c8658c6e6fdfef90e7baea1ca7a38c53d0e83c1da4666c4ad51a06ea"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/command-metadata.json",
+        "mode": 420,
+        "sha256": "c6dcbeed7f13152205ca022c8f24d08683770835083f0a7325261c1c2d5f215c"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/data/font-index-failures.json",
+        "mode": 420,
+        "sha256": "835f19a0a3812f3652dd6979a2ce5597f654fd01f26e1b420b92d5f42b997ce4"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/data/font-index.json",
+        "mode": 420,
+        "sha256": "47edbdfaf27073c47033d1ac7dfee881be49e2dcbda7671d1157300481dde6da"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/engine-checksums.txt",
+        "mode": 420,
+        "sha256": "556cef9269e1a2d312bc0479e95e423cc069735a252903dca315746ed6057869"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/impeccable",
+        "mode": 493,
+        "sha256": "302b7d6ffccfc3255d55edf2de7244d396432b7fec4f372fd30eb1fa22c7b613"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/impeccable.cmd",
+        "mode": 420,
+        "sha256": "de93d9a23346f4bdfdda7f9fe553981895b2d28957d3cb124718c57fc0850861"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser-dom.js",
+        "mode": 420,
+        "sha256": "4b379aff87ce0f485008a2b6a0dc711d00a869f5cf0ec2459279d6364fbf0c9e"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser-ignores.js",
+        "mode": 420,
+        "sha256": "ba8905ab865fde5162e34fc17eb80eba26cc990b319b14a6eed6ca89fd491897"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser-session.js",
+        "mode": 420,
+        "sha256": "e042339a54d4521fc47555b602013ed5b51410ec9d7d8878d99a526f5f237f68"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/live-browser.js",
+        "mode": 420,
+        "sha256": "80edce2a2d4789c9f24e4bdd13c68b939ce436c997259f87a1abc61ffaa82013"
+      },
+      {
+        "path": "plugin/skills/impeccable/scripts/modern-screenshot.umd.js",
+        "mode": 420,
+        "sha256": "bb36665889124a0b6e15f16045265737449c3bdcf2712cdb08af3cfa01563e2b"
+      }
+    ],
+    "excludedSourcePaths": [
+      "plugin/.claude-plugin/plugin.json"
+    ]
+  }
+}
