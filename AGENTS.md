@@ -10,6 +10,12 @@ Ivan's instructions govern issue and pull-request work in `nisavid/impeccable`.
 Before any tracker work, read the
 [issue tracker guide](docs/agents/issue-tracker.md).
 
+An issue's Linear status is part of the work. Update it in the same step when
+you mark an issue ready, start, stop, hand over, open a pull request, mark one
+ready for review, turn one back to draft, merge or close one, or finish, and
+when you find the issue blocked. `docs/agents/issue-tracker.md` says which
+status to set and how.
+
 Upstream's guidance, in this file and in `CLAUDE.md`, is written for
 `pbakaus/impeccable`. The parts listed here do not bind this fork. Follow them
 when contributing upstream.
